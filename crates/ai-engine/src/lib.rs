@@ -7,7 +7,7 @@ pub mod worker;
 #[cfg(feature = "llama")]
 pub mod llama;
 
-pub use engine::{create_ai_engine, LocalAiEngine};
 #[cfg(feature = "llama")]
 pub use engine::create_llama_engine;
-pub use worker::UnsupportedBackend;
+pub use engine::{LocalAiEngine, create_ai_engine};
+pub use worker::{GenerateParams, InferenceBackend, UnsupportedBackend};

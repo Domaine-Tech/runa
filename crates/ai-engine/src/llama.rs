@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend::LlamaBackend as GgmlBackend;
@@ -14,7 +14,7 @@ use llama_cpp_2::{send_logs_to_tracing, LogOptions};
 use shared_types::{AiConfig, RunaError};
 use tracing::{info, warn};
 
-use crate::worker::{GenerateOutcome, InferenceBackend};
+use crate::worker::{GenerateOutcome, GenerateParams, InferenceBackend};
 
 struct LoadedModel {
     path: String,
@@ -149,12 +149,7 @@ impl InferenceBackend for LlamaBackend {
 
     fn generate(
         &mut self,
-        system: &str,
-        user: &str,
-        temperature: f32,
-        max_tokens: u32,
-        generation_id: u64,
-        active_id: &AtomicU64,
+        params: GenerateParams<'_>,
         on_token: &mut dyn FnMut(&str),
     ) -> Result<GenerateOutcome, RunaError> {
         let Some(loaded) = self.loaded.as_ref() else {
@@ -168,7 +163,24 @@ impl InferenceBackend for LlamaBackend {
             .ok_or_else(|| RunaError::Internal {
                 message: "n_ctx invalide".into(),
             })?;
-        let ctx_params = LlamaContextParams::default().with_n_ctx(Some(n_ctx));
+
+        // Optimisation CPU : privilégier les cœurs physiques pour éliminer la contention SMT (Hyper-Threading).
+        // Si available_parallelism > 4, on retient count/2 borné entre 4 et 8 threads.
+        let n_threads = std::thread::available_parallelism()
+            .map(|n| {
+                let count = n.get();
+                if count > 4 {
+                    (count / 2).clamp(4, 8) as i32
+                } else {
+                    count.max(1) as i32
+                }
+            })
+            .unwrap_or(4);
+
+        let ctx_params = LlamaContextParams::default()
+            .with_n_ctx(Some(n_ctx))
+            .with_n_threads(n_threads)
+            .with_n_threads_batch(n_threads);
         let mut ctx = loaded
             .model
             .new_context(&self.ggml, ctx_params)
@@ -176,7 +188,7 @@ impl InferenceBackend for LlamaBackend {
                 message: format!("création contexte: {err}"),
             })?;
 
-        let prompt = Self::build_prompt(&loaded.model, system, user)?;
+        let prompt = Self::build_prompt(&loaded.model, params.system, params.user)?;
         let tokens_list = loaded
             .model
             .vocab()
@@ -188,36 +200,60 @@ impl InferenceBackend for LlamaBackend {
             });
         }
 
-        let mut batch = LlamaBatch::new(512, 1);
-        let last_index = i32::try_from(tokens_list.len().saturating_sub(1)).unwrap_or(0);
-        for (i, token) in (0_i32..).zip(tokens_list.into_iter()) {
-            let is_last = i == last_index;
-            batch
-                .add(token, i, &[0], is_last)
-                .map_err(|err| RunaError::AiEngine {
-                    message: format!("batch.add: {err}"),
-                })?;
+        let total_tokens = tokens_list.len();
+        if total_tokens >= loaded.n_ctx as usize {
+            return Err(RunaError::InvalidInput {
+                message: format!(
+                    "texte trop long pour la fenêtre de contexte ({} tokens, maximum {})",
+                    total_tokens, loaded.n_ctx
+                ),
+            });
         }
 
-        ctx.decode(&mut batch).map_err(|err| RunaError::AiEngine {
-            message: format!("decode prompt: {err}"),
-        })?;
+        // Décodage du prompt par blocs (chunks) de 512 tokens max pour ne jamais saturer LlamaBatch.
+        const CHUNK_SIZE: usize = 512;
+        let mut batch = LlamaBatch::new(CHUNK_SIZE, 1);
 
-        let mut sampler = if temperature <= 0.0 {
+        for (chunk_idx, chunk) in tokens_list.chunks(CHUNK_SIZE).enumerate() {
+            batch.clear();
+            let start_pos = (chunk_idx * CHUNK_SIZE) as i32;
+            let is_last_chunk = start_pos + (chunk.len() as i32) == total_tokens as i32;
+
+            for (i, &token) in chunk.iter().enumerate() {
+                let pos = start_pos + (i as i32);
+                let is_last_token = is_last_chunk && (i == chunk.len() - 1);
+                batch
+                    .add(token, pos, &[0], is_last_token)
+                    .map_err(|err| RunaError::AiEngine {
+                        message: format!("batch.add: {err}"),
+                    })?;
+            }
+
+            ctx.decode(&mut batch).map_err(|err| RunaError::AiEngine {
+                message: format!("decode prompt: {err}"),
+            })?;
+        }
+
+        // Sampler :
+        // - Fidèle (temp <= 0.0) : Greedy déterministe pour une correction stricte et rapide.
+        // - Autres modes : Pénalités anti-répétition légères (1.08 sur fenêtre de 64 tokens) + Top-P 0.85 + Température + Seed.
+        let mut sampler = if params.temperature <= 0.0 {
             LlamaSampler::chain_simple([LlamaSampler::greedy()])
         } else {
             LlamaSampler::chain_simple([
-                LlamaSampler::temp(temperature),
+                LlamaSampler::penalties(loaded.model.n_vocab(), 64, 1.08, 0.0, 0.0),
+                LlamaSampler::top_p(0.85, 1),
+                LlamaSampler::temp(params.temperature),
                 LlamaSampler::dist(1234),
             ])
         };
 
         let mut full = String::new();
-        let mut n_cur = batch.n_tokens();
-        let max_new = i32::try_from(max_tokens).unwrap_or(512);
+        let mut n_cur = total_tokens as i32;
+        let max_new = i32::try_from(params.max_tokens).unwrap_or(512);
 
         for _ in 0..max_new {
-            if active_id.load(Ordering::SeqCst) != generation_id {
+            if params.active_id.load(Ordering::SeqCst) != params.generation_id {
                 return Ok(GenerateOutcome::Cancelled);
             }
 

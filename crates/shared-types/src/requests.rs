@@ -8,6 +8,9 @@ pub struct CorrectRequest {
     pub text: String,
     pub tone: Tone,
     pub context: WritingContext,
+    /// Ton personnalisé optionnel (BL-006).
+    #[serde(default)]
+    pub custom_tone_id: Option<String>,
     /// Identifiant monotone assigné par le host pour l'annulation.
     pub generation_id: u64,
 }

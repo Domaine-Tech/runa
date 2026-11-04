@@ -15,6 +15,9 @@
     { id: "en", label: "EN" },
     { id: "es", label: "ES" },
     { id: "de", label: "DE" },
+    { id: "it", label: "IT" },
+    { id: "pt", label: "PT" },
+    { id: "ja", label: "JA" },
   ];
 </script>
 
@@ -22,7 +25,7 @@
   {#each languages as lang}
     <button
       type="button"
-      class="rounded-lg px-3 py-1 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-runa-accent {target ===
+      class="rounded-lg px-2.5 py-1 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-runa-accent {target ===
       lang.id
         ? 'bg-runa-accent text-runa-accent-fg'
         : 'bg-runa-chip text-runa-muted'}"

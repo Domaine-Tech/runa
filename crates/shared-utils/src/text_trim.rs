@@ -1,4 +1,4 @@
-/// Nettoie la sortie brute du LLM (fences, guillemets, JSON parasite).
+/// Nettoie la sortie brute du LLM (fences, guillemets, JSON parasite, préambules).
 pub fn trim_model_output(raw: &str) -> String {
     let mut text = raw.trim().to_string();
     if text.is_empty() {
@@ -16,7 +16,9 @@ pub fn trim_model_output(raw: &str) -> String {
         text = text.trim().to_string();
     }
 
-    text
+    text = strip_conversational_prefix(&text);
+    text = strip_wrapping_quotes(&text);
+    text.trim().to_string()
 }
 
 fn strip_markdown_fence(text: &str) -> String {
@@ -51,10 +53,51 @@ fn strip_wrapping_quotes(text: &str) -> String {
     }
     // Guillemets typographiques “…” (U+201C / U+201D)
     if t.starts_with('\u{201c}') && t.ends_with('\u{201d}') {
-        let inner = t.trim_start_matches('\u{201c}').trim_end_matches('\u{201d}');
+        let inner = t
+            .trim_start_matches('\u{201c}')
+            .trim_end_matches('\u{201d}');
         return inner.to_string();
     }
     t.to_string()
+}
+
+fn strip_conversational_prefix(text: &str) -> String {
+    let prefixes = [
+        "voici le texte corrigé :",
+        "voici le texte corrige :",
+        "voici la version corrigée :",
+        "voici la version corrigee :",
+        "voici votre texte corrigé :",
+        "voici votre texte corrige :",
+        "voici la correction :",
+        "texte corrigé :",
+        "texte corrige :",
+        "version corrigée :",
+        "version corrigee :",
+        "correction proposée :",
+        "correction proposee :",
+        "correction :",
+        "voici le texte reformulé :",
+        "voici le texte reformule :",
+        "texte reformulé :",
+        "texte reformule :",
+        "voici la traduction :",
+        "traduction proposée :",
+        "traduction proposee :",
+        "traduction :",
+        "here is the corrected text:",
+        "corrected text:",
+        "here is the translation:",
+        "translation:",
+    ];
+
+    let lower = text.to_lowercase();
+    for prefix in prefixes {
+        if lower.starts_with(prefix) {
+            return text[prefix.len()..].trim().to_string();
+        }
+    }
+    text.to_string()
 }
 
 fn extract_json_text_field(text: &str) -> Option<String> {
@@ -97,5 +140,25 @@ mod tests {
     fn extracts_json_translation() {
         let raw = "```json\n{\"translation\": \"Hello\"}\n```";
         assert_eq!(trim_model_output(raw), "Hello");
+    }
+
+    #[test]
+    fn strips_conversational_prefixes() {
+        assert_eq!(
+            trim_model_output("Voici le texte corrigé : Bonjour tout le monde."),
+            "Bonjour tout le monde."
+        );
+        assert_eq!(
+            trim_model_output("Correction : C'est une bonne idée."),
+            "C'est une bonne idée."
+        );
+        assert_eq!(
+            trim_model_output("Voici la traduction : \"Hello world\""),
+            "Hello world"
+        );
+        assert_eq!(
+            trim_model_output("Translation: Good morning!"),
+            "Good morning!"
+        );
     }
 }

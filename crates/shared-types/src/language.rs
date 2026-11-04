@@ -10,6 +10,9 @@ pub enum Language {
     En,
     Es,
     De,
+    It,
+    Pt,
+    Ja,
 }
 
 impl Language {
@@ -20,6 +23,9 @@ impl Language {
             Self::En => "anglais",
             Self::Es => "espagnol",
             Self::De => "allemand",
+            Self::It => "italien",
+            Self::Pt => "portugais",
+            Self::Ja => "japonais",
         }
     }
 }

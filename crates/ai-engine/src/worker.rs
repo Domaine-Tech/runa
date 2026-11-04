@@ -1,6 +1,6 @@
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::RwLock;
@@ -25,18 +25,23 @@ pub enum GenerateOutcome {
     Cancelled,
 }
 
+/// Paramètres d'une requête de génération transmise au backend.
+pub struct GenerateParams<'a> {
+    pub system: &'a str,
+    pub user: &'a str,
+    pub temperature: f32,
+    pub max_tokens: u32,
+    pub generation_id: u64,
+    pub active_id: &'a AtomicU64,
+}
+
 /// Backend d'inférence — appelé uniquement depuis `llm-worker`.
 pub trait InferenceBackend: Send + 'static {
     fn ensure_loaded(&mut self, config: &AiConfig) -> Result<(), RunaError>;
     fn unload(&mut self);
     fn generate(
         &mut self,
-        system: &str,
-        user: &str,
-        temperature: f32,
-        max_tokens: u32,
-        generation_id: u64,
-        active_id: &AtomicU64,
+        params: GenerateParams<'_>,
         on_token: &mut dyn FnMut(&str),
     ) -> Result<GenerateOutcome, RunaError>;
 }
@@ -54,12 +59,7 @@ impl InferenceBackend for UnsupportedBackend {
 
     fn generate(
         &mut self,
-        _system: &str,
-        _user: &str,
-        _temperature: f32,
-        _max_tokens: u32,
-        _generation_id: u64,
-        _active_id: &AtomicU64,
+        _params: GenerateParams<'_>,
         _on_token: &mut dyn FnMut(&str),
     ) -> Result<GenerateOutcome, RunaError> {
         Err(RunaError::unsupported(
@@ -75,10 +75,7 @@ pub struct LlmWorker {
 }
 
 impl LlmWorker {
-    pub fn spawn(
-        backend: Box<dyn InferenceBackend>,
-        config: Arc<RwLock<AiConfig>>,
-    ) -> Self {
+    pub fn spawn(backend: Box<dyn InferenceBackend>, config: Arc<RwLock<AiConfig>>) -> Self {
         let (job_tx, job_rx) = mpsc::channel::<Job>();
         let (events, _) = broadcast::channel(256);
         let active_generation = Arc::new(AtomicU64::new(0));
@@ -175,15 +172,32 @@ fn worker_loop(
                 let _ = events.send(InferenceEvent::Cancelled { generation_id });
             }
             Job::Correct(req) => {
+                let custom_instruction = req.custom_tone_id.as_deref().and_then(|id| {
+                    let cfg = config.read();
+                    cfg.custom_tones
+                        .iter()
+                        .find(|ct| ct.id == id)
+                        .map(|ct| ct.prompt_instructions.clone())
+                });
+                let override_temperature = if req.tone == shared_types::Tone::Faithful {
+                    Some(0.0)
+                } else {
+                    None
+                };
                 run_job(
                     &mut backend,
                     &config,
                     &events,
                     &active,
                     req.generation_id,
-                    prompts::correction_system(req.tone, req.context),
+                    prompts::correction_system(
+                        req.tone,
+                        req.context,
+                        custom_instruction.as_deref(),
+                    ),
                     req.text,
                     true,
+                    override_temperature,
                 );
             }
             Job::Translate(req) => {
@@ -196,6 +210,7 @@ fn worker_loop(
                     prompts::translation_system(req.source, req.target),
                     req.text,
                     false,
+                    None,
                 );
             }
         }
@@ -212,6 +227,7 @@ fn run_job(
     system: String,
     user: String,
     is_correct: bool,
+    override_temperature: Option<f32>,
 ) {
     if active.load(Ordering::SeqCst) != generation_id {
         let _ = events.send(InferenceEvent::Cancelled { generation_id });
@@ -222,11 +238,13 @@ fn run_job(
 
     let (temperature, max_tokens, snap) = {
         let cfg = config.read();
-        let temperature = if is_correct {
-            cfg.temperature_correct
-        } else {
-            cfg.temperature_translate
-        };
+        let temperature = override_temperature.unwrap_or_else(|| {
+            if is_correct {
+                cfg.temperature_correct
+            } else {
+                cfg.temperature_translate
+            }
+        });
         (temperature, cfg.max_tokens, cfg.clone())
     };
 
@@ -240,21 +258,21 @@ fn run_job(
     }
 
     let mut full = String::new();
-    let outcome = backend.generate(
-        &system,
-        &user,
+    let params = GenerateParams {
+        system: &system,
+        user: &user,
         temperature,
         max_tokens,
         generation_id,
-        active,
-        &mut |token| {
-            full.push_str(token);
-            let _ = events.send(InferenceEvent::Token {
-                generation_id,
-                text: token.to_string(),
-            });
-        },
-    );
+        active_id: active,
+    };
+    let outcome = backend.generate(params, &mut |token| {
+        full.push_str(token);
+        let _ = events.send(InferenceEvent::Token {
+            generation_id,
+            text: token.to_string(),
+        });
+    });
 
     match outcome {
         Ok(GenerateOutcome::Completed(text)) => {
@@ -278,10 +296,10 @@ fn run_job(
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
     use std::thread;
-    use std::time::Duration;
 
     struct FakeBackend {
         delay_ms: u64,
@@ -296,22 +314,20 @@ mod tests {
 
         fn generate(
             &mut self,
-            _system: &str,
-            _user: &str,
-            _temperature: f32,
-            _max_tokens: u32,
-            generation_id: u64,
-            active_id: &AtomicU64,
+            params: GenerateParams<'_>,
             on_token: &mut dyn FnMut(&str),
         ) -> Result<GenerateOutcome, RunaError> {
-            for i in 0..3 {
-                if active_id.load(Ordering::SeqCst) != generation_id {
+            for token in ["t1", "t2", "t3"] {
+                if params.active_id.load(Ordering::SeqCst) != params.generation_id {
                     return Ok(GenerateOutcome::Cancelled);
                 }
-                on_token(&format!("t{i}"));
                 thread::sleep(Duration::from_millis(self.delay_ms));
+                if params.active_id.load(Ordering::SeqCst) != params.generation_id {
+                    return Ok(GenerateOutcome::Cancelled);
+                }
+                on_token(token);
             }
-            Ok(GenerateOutcome::Completed("t0t1t2".into()))
+            Ok(GenerateOutcome::Completed("t1t2t3".into()))
         }
     }
 
@@ -325,11 +341,9 @@ mod tests {
             max_tokens: 32,
             temperature_correct: 0.3,
             temperature_translate: 0.2,
+            custom_tones: Vec::new(),
         }));
-        let worker = LlmWorker::spawn(
-            Box::new(FakeBackend { delay_ms: 40 }),
-            Arc::clone(&config),
-        );
+        let worker = LlmWorker::spawn(Box::new(FakeBackend { delay_ms: 40 }), Arc::clone(&config));
         let mut rx = worker.subscribe();
 
         worker
@@ -337,6 +351,7 @@ mod tests {
                 text: "hi".into(),
                 tone: shared_types::Tone::Fluid,
                 context: shared_types::WritingContext::Note,
+                custom_tone_id: None,
                 generation_id: 7,
             }))
             .expect("enqueue");
@@ -390,12 +405,10 @@ mod tests {
             max_tokens: 32,
             temperature_correct: 0.3,
             temperature_translate: 0.2,
+            custom_tones: Vec::new(),
         }));
         // Délai long : si le job démarre quand même, on annule avant le 1er token.
-        let worker = LlmWorker::spawn(
-            Box::new(FakeBackend { delay_ms: 200 }),
-            Arc::clone(&config),
-        );
+        let worker = LlmWorker::spawn(Box::new(FakeBackend { delay_ms: 200 }), Arc::clone(&config));
         let mut rx = worker.subscribe();
 
         worker
@@ -403,6 +416,7 @@ mod tests {
                 text: "hi".into(),
                 tone: shared_types::Tone::Fluid,
                 context: shared_types::WritingContext::Note,
+                custom_tone_id: None,
                 generation_id: 42,
             }))
             .expect("enqueue");
@@ -442,6 +456,7 @@ mod tests {
             max_tokens: 32,
             temperature_correct: 0.3,
             temperature_translate: 0.2,
+            custom_tones: Vec::new(),
         }));
         let worker = LlmWorker::spawn(Box::new(UnsupportedBackend), Arc::clone(&config));
         let mut rx = worker.subscribe();
@@ -451,6 +466,7 @@ mod tests {
                 text: "hi".into(),
                 tone: shared_types::Tone::Fluid,
                 context: shared_types::WritingContext::Note,
+                custom_tone_id: None,
                 generation_id: 9,
             }))
             .expect("enqueue");
