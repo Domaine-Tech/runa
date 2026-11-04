@@ -122,6 +122,25 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
+      - name: Generate CycloneDX SBOM (BL-016)
+        if: runner.os == 'Linux'
+        run: |
+          cargo install cargo-cyclonedx --locked || true
+          cargo cyclonedx --all --output-format json || true
+          mkdir -p sbom-artifacts
+          find . -name "*.cdx.json" -exec cp {} sbom-artifacts/ \;
+
+      - name: Authenticode Sign Preparation (BL-015)
+        if: runner.os == 'Windows' && env.AUTHENTICODE_PFX != ''
+        env:
+          AUTHENTICODE_PFX: ${{ secrets.AUTHENTICODE_PFX }}
+          AUTHENTICODE_PASSWORD: ${{ secrets.AUTHENTICODE_PASSWORD }}
+        shell: pwsh
+        run: |
+          $pfxPath = "$env:TEMP\cert.pfx"
+          [System.IO.File]::WriteAllBytes($pfxPath, [System.Convert]::FromBase64String($env:AUTHENTICODE_PFX))
+          echo "AUTHENTICODE_READY=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Build + upload release artefacts
         uses: tauri-apps/tauri-action@v0
         env:
