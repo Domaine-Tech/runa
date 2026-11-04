@@ -5,6 +5,7 @@ pub mod diff;
 pub mod error;
 pub mod events;
 pub mod geometry;
+pub mod history;
 pub mod inference;
 pub mod language;
 pub mod model_download;
@@ -14,12 +15,13 @@ pub mod window;
 pub mod writing_context;
 
 pub use config::{
-    AccentPreset, AiConfig, AppConfig, ThemeMode, TriggerConfig, UiConfig, UiDensity,
+    AccentPreset, AiConfig, AppConfig, CustomTone, ThemeMode, TriggerConfig, UiConfig, UiDensity,
 };
 pub use diff::{DiffKind, DiffSpan};
 pub use error::RunaError;
 pub use events::{IpcEvent, TriggerEvent};
 pub use geometry::ScreenPoint;
+pub use history::{HistoryConfig, HistoryEntry, HistoryMode};
 pub use inference::InferenceEvent;
 pub use language::Language;
 pub use model_download::ModelDownloadEvent;
