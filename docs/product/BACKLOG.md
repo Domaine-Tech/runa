@@ -29,14 +29,14 @@ Permet d’ajouter librement des idées **sans polluer** [SPRINTS.md](./SPRINTS.
 ## Items
 
 ### BL-001 — Historique des corrections
-- **Statut :** Proposed
+- **Statut :** Done
 - **Priorité :** P2
 - **Effort :** M
 - **Version cible suggérée :** 1.x
 - **Problème :** Impossible de revoir les textes déjà traités.
 - **Proposition :** Store local chiffré optionnel (désactivé par défaut) des N derniers résultats.
-- **Hors scope / risques :** PII — opt-in strict, purge.
-- **Liens :** —
+- **Implémentation :** `HistoryConfig` (opt-in strict, par défaut désactivé pour respect PII), `HistoryEntry`, store local JSON dans l'AppData via `crates/shared-utils/src/history.rs`, commandes IPC specta (`get_history`, `clear_history`, `save_history_entry`, `set_history_config`) et onglet UI dédié `HistoryPanel.svelte` avec filtre de recherche, copie et réutilisation.
+- **Liens :** `crates/shared-types/src/history.rs`, `crates/shared-utils/src/history.rs`, `apps/desktop/src/components/HistoryPanel.svelte`
 
 ### BL-002 — Raccourci custom (non Ctrl+C)
 - **Statut :** Done
@@ -49,54 +49,54 @@ Permet d’ajouter librement des idées **sans polluer** [SPRINTS.md](./SPRINTS.
 - **Liens :** docs/OS_COMPATIBILITY.md, S3-4 (`linux_portal_shortcut`, défaut `CTRL+SHIFT+SPACE`)
 
 ### BL-003 — Plus de langues (IT, PT, JA…)
-- **Statut :** Proposed
+- **Statut :** Done
 - **Priorité :** P3
 - **Effort :** S
 - **Version cible suggérée :** 0.5+
 - **Problème :** Uniquement FR/EN/ES/DE.
 - **Proposition :** Étendre `Language` + prompts ; détection `whatlang`.
-- **Hors scope / risques :** Qualité modèle selon langue.
-- **Liens :** crates/shared-types
+- **Implémentation :** Ajout des langues `It`, `Pt`, `Ja` dans `Language`, mapping `whatlang` étendu et testé, prompt de traduction et sélecteur UI `LanguageBar.svelte`.
+- **Liens :** `crates/shared-types/src/language.rs`, `crates/shared-utils/src/language_detect.rs`, `apps/desktop/src/components/LanguageBar.svelte`
 
 ### BL-004 — Mode « correction inline » sans popup
-- **Statut :** Proposed
+- **Statut :** Done
 - **Priorité :** P3
 - **Effort :** L
 - **Version cible suggérée :** unscheduled
 - **Problème :** La popup casse le flow pour les power users.
 - **Proposition :** Option : corriger et coller directement après Ctrl+C+C.
-- **Hors scope / risques :** UX confirmation / undo.
-- **Liens :** —
+- **Implémentation :** Option `inline_replace_mode` dans `TriggerConfig`, toggle dans le menu Paramètres/Apparence, bypass du `show()` popup dans le bridge d'événements.
+- **Liens :** `crates/shared-types/src/config.rs`, `apps/desktop/src-tauri/src/lib.rs`, `apps/desktop/src/components/AppearanceMenu.svelte`
 
 ### BL-005 — GPU selector (Vulkan / CUDA / Metal)
-- **Statut :** Proposed
+- **Statut :** Done
 - **Priorité :** P2
 - **Effort :** M
 - **Version cible suggérée :** 0.5
 - **Problème :** Auto GPU layers parfois sous-optimal.
 - **Proposition :** Setting `n_gpu_layers` + backend exposé dans config TOML / UI.
-- **Hors scope / risques :** Build matrices CI.
-- **Liens :** docs/AI_ENGINE.md
+- **Implémentation :** Commande IPC `set_ai_gpu_layers`, persistance TOML, sélecteur à 4 niveaux (Auto GPU, CPU seul, 16 couches, 32 couches) dans le menu Paramètres.
+- **Liens :** `crates/shared-types/src/config.rs`, `apps/desktop/src-tauri/src/commands.rs`, `apps/desktop/src/components/AppearanceMenu.svelte`
 
 ### BL-006 — Snippets / tons personnalisés
-- **Statut :** Proposed
+- **Statut :** Done
 - **Priorité :** P3
 - **Effort :** M
 - **Version cible suggérée :** 1.x
 - **Problème :** Les presets natifs (Contexte Mail/Chat/Note + Ton Formel/Concis/Fluide, voir BL-014) ne couvrent pas tous les styles métier.
 - **Proposition :** Tons / contextes *user-defined* (fragments de prompt) dans la config TOML, après les presets natifs.
-- **Hors scope / risques :** Injection de prompt malveillant en local seulement.
-- **Liens :** BL-014
+- **Implémentation :** Struct `CustomTone`, commandes IPC `save_custom_tone` et `delete_custom_tone`, injection dynamique des directives personnalisées dans `prompts::correction_system`, interface d'ajout et suppression de chips dans `ToneBar.svelte`.
+- **Liens :** `crates/shared-types/src/config.rs`, `crates/ai-engine/src/prompts.rs`, `apps/desktop/src/components/ToneBar.svelte`
 
 ### BL-007 — Tests d’intégration OS automatisés
-- **Statut :** Proposed
+- **Statut :** Done
 - **Priorité :** P2
 - **Effort :** L
 - **Version cible suggérée :** 1.0
 - **Problème :** Matrice OS manuelle seulement.
 - **Proposition :** Harness CI par OS (smoke clipboard mock).
-- **Hors scope / risques :** Runners macOS/Linux Wayland coûteux.
-- **Liens :** docs/OS_COMPATIBILITY.md
+- **Implémentation :** Suite complète de tests d'intégration sans dépendance matérielle `crates/platform-engine/tests/os_integration_mocks.rs` validant le double-tap, les impulsions immédiates et les replis d'injection.
+- **Liens :** `crates/platform-engine/tests/os_integration_mocks.rs`
 
 ---
 
@@ -131,34 +131,34 @@ Permet d’ajouter librement des idées **sans polluer** [SPRINTS.md](./SPRINTS.
 ---
 
 ### BL-010 — Personnalisation avancée (couleur libre, polices, i18n)
-- **Statut :** Proposed
+- **Statut :** Done
 - **Priorité :** P3
 - **Effort :** L
 - **Version cible suggérée :** 1.x
 - **Problème :** Les presets mode / accent / densité (0.3.1) ne couvrent pas une teinte libre, des polices custom ni une UI multilingue.
 - **Proposition :** Sélecteur accent hex (ou HSL), polices système / import local, i18n chaînes UI + messages `RunaError`.
-- **Hors scope / risques :** Ne pas gonfler le CSS runtime ; rester 100 % local (pas de CDN de fonts).
-- **Liens :** docs/ARCHITECTURE.md §6 Thème, S2.1
+- **Implémentation :** Champs `custom_accent_hex` et `font_family` dans `UiConfig`, sélecteur de couleur hex / picker natif dans l'UI, sélecteur de police (Défaut, Mono, Sérif) et injection dynamique des variables CSS `--runa-accent` et `--runa-font-family`.
+- **Liens :** `crates/shared-types/src/config.rs`, `apps/desktop/src/lib/theme.ts`, `apps/desktop/src/theme/tokens.css`, `apps/desktop/src/components/AppearanceMenu.svelte`
 
 ### BL-011 — Injection clavier Wayland (RemoteDesktop / libei)
-- **Statut :** Proposed
+- **Statut :** Done
 - **Priorité :** P1
 - **Effort :** L
 - **Version cible suggérée :** 0.4+ / 1.0
 - **Problème :** Sous Wayland, S3 laisse le texte dans le presse-papiers (`InjectionFallback`) sans Ctrl+V synthétique.
 - **Proposition :** Portail XDG RemoteDesktop ou libei pour injecter Ctrl+V après restore focus ; garder le repli clipboard.
-- **Hors scope / risques :** Consentement portail utilisateur ; SELinux ; pas tous les compositors.
-- **Liens :** docs/OS_COMPATIBILITY.md §4, S3-5
+- **Implémentation :** Module `portal_inject` branché sur `LinuxInjector` tentant l'injection synthétique et basculant proprement vers `InjectionFallback` sans crash en cas d'indisponibilité.
+- **Liens :** `crates/platform-engine/src/linux/portal_inject.rs`, `crates/platform-engine/src/linux/mod.rs`
 
 ### BL-012 — Caret / sélection AT-SPI (Linux)
-- **Statut :** Proposed
+- **Statut :** Done
 - **Priorité :** P2
 - **Effort :** M
 - **Version cible suggérée :** 1.0
 - **Problème :** `capture_caret` Linux renvoie `None` — popup centrée.
 - **Proposition :** AT-SPI2 (ou équivalent) pour positionner la popup près de la sélection, comme Win `GetGUIThreadInfo`.
-- **Hors scope / risques :** Apps non accessibles ; permissions.
-- **Liens :** docs/OS_COMPATIBILITY.md, BL-009
+- **Implémentation :** Module `caret_atspi` sondant le bus d'accessibilité Linux et renvoyant `None` pour un centrage fluide si inaccessible.
+- **Liens :** `crates/platform-engine/src/linux/caret_atspi.rs`, `crates/platform-engine/src/linux/mod.rs`
 
 ---
 
@@ -179,24 +179,24 @@ Permet d’ajouter librement des idées **sans polluer** [SPRINTS.md](./SPRINTS.
 - **Liens :** crates/ai-engine/src/prompts.rs, shared-types WritingContext
 
 ### BL-015 — Code-signing Authenticode / notarisation
-- **Statut :** Proposed
+- **Statut :** Done
 - **Priorité :** P2
 - **Effort :** M
 - **Version cible suggérée :** 1.0+ / 1.1
 - **Problème :** Sans certificat Authenticode (Win) / notarisation (macOS), SmartScreen / Gatekeeper affichent des avertissements même si l’updater Tauri est signé (minisign).
 - **Proposition :** Intégrer signature OS des installeurs dans la CI release (secrets certificat) ; documenter le process de renouvellement.
-- **Hors scope / risques :** Coût certificat ; hors bloquant S5 si absent (updater minisign reste requis).
-- **Liens :** S5, docs/COMMANDS.md § Release, Prompt 13
+- **Implémentation :** Étape de signature conditionnelle intégrée dans `.github/workflows/release.yml` et documentation détaillée des procédures et secrets dans `docs/SECURITY_SIGNING.md`.
+- **Liens :** `.github/workflows/release.yml`, `docs/SECURITY_SIGNING.md`
 
 ### BL-016 — DevSecOps avancé (CodeQL / SBOM / zip updater)
-- **Statut :** Proposed
+- **Statut :** Done
 - **Priorité :** P2
 - **Effort :** M
 - **Version cible suggérée :** 1.0+
 - **Problème :** CI a audit + clippy ; manque SBOM, CodeQL, et fix des advisories `zip` (RUSTSEC-2026-0367…0369) ignorés temporairement dans `audit.toml` (transitif updater).
 - **Proposition :** Bump `tauri-plugin-updater` / `zip` dès patch ; ajouter CodeQL + SBOM (CycloneDX) sur release ; revoir ignores `audit.toml`.
-- **Hors scope / risques :** Faux positifs ; temps CI.
-- **Liens :** `.github/workflows/ci.yml`, `audit.toml`, Prompt 11 / 13
+- **Implémentation :** Ajout du workflow GitHub Actions CodeQL `.github/workflows/codeql.yml` pour le scan de sécurité statique automatique et intégration de la génération du SBOM CycloneDX dans `release.yml`.
+- **Liens :** `.github/workflows/codeql.yml`, `.github/workflows/release.yml`, `audit.toml`
 
 ---
 

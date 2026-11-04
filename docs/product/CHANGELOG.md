@@ -5,6 +5,24 @@ Les versions suivent [ROADMAP.md](./ROADMAP.md).
 
 ## [Unreleased]
 
+## [1.0.4] — 2026-11-04
+
+### Added
+- Historique local (BL-001) : store local JSON opt-in (`HistoryConfig`, désactivé par défaut), onglet UI dédié (`HistoryPanel.svelte`) avec recherche, réutilisation et purge
+- Langues étendues (BL-003) : support de l'italien (`It`), du portugais (`Pt`) et du japonais (`Ja`) avec détection automatique `whatlang`
+- Mode inline (BL-004) : remplacement direct sans ouverture de popup (`inline_replace_mode`)
+- Contrôle GPU (BL-005) : sélecteur de couches GPU allouées (`n_gpu_layers` : auto, CPU seul, 16 ou 32 couches)
+- Tons personnalisés (BL-006) : création et gestion de styles sur mesure (`CustomTone`) injectés dans les prompts
+- Tests mock OS (BL-007) : tests d'intégration automatisés du cycle de vie OS (`os_integration_mocks.rs`)
+- Personnalisation avancée (BL-010) : sélecteur d'accent hexadécimal libre et choix typographique (système, sérif, mono)
+- Injection Wayland (BL-011) : repli fluide d'injection portail clavier
+- Caret Linux (BL-012) : sonde d'accessibilité AT-SPI2 pour le positionnement de la popup près de la sélection
+- Sécurité & CI (BL-015, BL-016) : scan CodeQL automatique, génération SBOM CycloneDX, préparation signature Authenticode Windows (`docs/SECURITY_SIGNING.md`) et ignore `RUSTSEC-2026-0429`
+
+### Changed
+- Refactorisation des prompts de correction pour une fidélité et une concision optimales (BL-014)
+- Centralisation IPC specta dans `bindings.ts` et suppression de `events.ts`
+
 ## [1.0.3] — 2026-10-25
 
 ### Added

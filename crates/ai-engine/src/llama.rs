@@ -10,7 +10,7 @@ use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaChatTemplate, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
-use llama_cpp_2::{send_logs_to_tracing, LogOptions};
+use llama_cpp_2::{LogOptions, send_logs_to_tracing};
 use shared_types::{AiConfig, RunaError};
 use tracing::{info, warn};
 
@@ -38,10 +38,7 @@ impl LlamaBackend {
         let ggml = GgmlBackend::init().map_err(|err| RunaError::AiEngine {
             message: format!("init llama backend: {err}"),
         })?;
-        Ok(Self {
-            ggml,
-            loaded: None,
-        })
+        Ok(Self { ggml, loaded: None })
     }
 
     fn build_prompt(model: &LlamaModel, system: &str, user: &str) -> Result<String, RunaError> {
@@ -125,12 +122,11 @@ impl InferenceBackend for LlamaBackend {
         };
 
         info!(path = %config.model_path, n_ctx = config.n_ctx, "chargement GGUF");
-        let model =
-            LlamaModel::load_from_file(&self.ggml, path, &params).map_err(|err| {
-                RunaError::ModelUnavailable {
-                    message: format!("chargement GGUF: {err}"),
-                }
-            })?;
+        let model = LlamaModel::load_from_file(&self.ggml, path, &params).map_err(|err| {
+            RunaError::ModelUnavailable {
+                message: format!("chargement GGUF: {err}"),
+            }
+        })?;
 
         self.loaded = Some(LoadedModel {
             path: config.model_path.clone(),
@@ -189,10 +185,7 @@ impl InferenceBackend for LlamaBackend {
             })?;
 
         let prompt = Self::build_prompt(&loaded.model, params.system, params.user)?;
-        let tokens_list = loaded
-            .model
-            .vocab()
-            .tokenize(prompt.as_bytes(), true, true);
+        let tokens_list = loaded.model.vocab().tokenize(prompt.as_bytes(), true, true);
 
         if tokens_list.is_empty() {
             return Err(RunaError::InvalidInput {
