@@ -18,7 +18,7 @@ pub mod linux;
 pub use clipboard::ClipboardWatcher;
 pub use focus::WindowFocus;
 pub use injector::TextInjector;
-pub use trigger::{create_trigger_engine, TriggerEngine};
+pub use trigger::{TriggerEngine, create_trigger_engine};
 
 use shared_types::{RunaError, TriggerConfig};
 

@@ -6,17 +6,15 @@ use shared_types::{RunaError, ScreenPoint, WindowToken};
 use tracing::debug;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY, VK_MENU,
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, GetAncestor, GetForegroundWindow, GetGUIThreadInfo,
-    GetWindowThreadProcessId, IsIconic, IsWindow, SetForegroundWindow, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, ASFW_ANY, GA_ROOT, GUITHREADINFO, HWND_NOTOPMOST, HWND_TOPMOST,
-    SPI_GETFOREGROUNDLOCKTIMEOUT, SPI_SETFOREGROUNDLOCKTIMEOUT, SPIF_SENDCHANGE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_RESTORE, SW_SHOW,
+    ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, GA_ROOT, GUITHREADINFO, GetAncestor,
+    GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST,
+    IsIconic, IsWindow, SPI_GETFOREGROUNDLOCKTIMEOUT, SPI_SETFOREGROUNDLOCKTIMEOUT,
+    SPIF_SENDCHANGE, SW_RESTORE, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
+    SetWindowPos, ShowWindow, SystemParametersInfoW,
 };
 
 use crate::focus::WindowFocus;
@@ -33,6 +31,20 @@ impl WindowFocus for WindowsFocus {
             debug!("GetForegroundWindow: aucun HWND (Unknown)");
             return Ok(WindowToken::Unknown);
         }
+
+        // Vérifier que ce n'est pas une fenêtre de Runa elle-même
+        let mut pid: u32 = 0;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != 0 && pid == GetCurrentProcessId() {
+                debug!(
+                    pid,
+                    "GetForegroundWindow: fenêtre interne Runa ignorée (Unknown)"
+                );
+                return Ok(WindowToken::Unknown);
+            }
+        }
+
         // Toujours le toplevel : un HWND enfant (edit) casse souvent SetForegroundWindow.
         let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
         let target = if root.is_invalid() || root.0.is_null() {
@@ -66,6 +78,14 @@ impl WindowFocus for WindowsFocus {
                 message: format!("capture caret: {e}"),
             })
     }
+
+    async fn is_valid(&self, token: &WindowToken) -> bool {
+        let WindowToken::Windows { hwnd } = token else {
+            return false;
+        };
+        let h = HWND(*hwnd as *mut std::ffi::c_void);
+        unsafe { IsWindow(Some(h)).as_bool() }
+    }
 }
 
 fn restore_hwnd(hwnd_raw: u64) -> Result<(), RunaError> {
@@ -78,25 +98,41 @@ fn restore_hwnd(hwnd_raw: u64) -> Result<(), RunaError> {
         }
 
         let root = GetAncestor(hwnd, GA_ROOT);
-        let hwnd = if root.is_invalid() || root.0.is_null() {
+        let target_hwnd = if root.is_invalid() || root.0.is_null() {
             hwnd
         } else {
             root
         };
 
-        if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+        // 1. Si la fenêtre cible est DÉJÀ au premier plan, ne rien perturber !
+        let fg = GetForegroundWindow();
+        let fg_root = if fg.is_invalid() || fg.0.is_null() {
+            fg
         } else {
-            let _ = ShowWindow(hwnd, SW_SHOW);
+            let r = GetAncestor(fg, GA_ROOT);
+            if r.is_invalid() || r.0.is_null() {
+                fg
+            } else {
+                r
+            }
+        };
+        if !fg_root.is_invalid() && fg_root.0 == target_hwnd.0 {
+            debug!(hwnd = hwnd_raw, "fenêtre cible déjà au premier plan");
+            return Ok(());
         }
 
-        // WebView2 détient souvent le FG : notre process n'est pas « foreground ».
-        // On déverrouille via Alt + timeout FG + AllowSetForegroundWindow.
-        tap_alt_key();
+        // 2. Restaurer si minimisée
+        if IsIconic(target_hwnd).as_bool() {
+            let _ = ShowWindow(target_hwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(target_hwnd, SW_SHOW);
+        }
+
+        // 3. Déverrouiller le focus via AllowSetForegroundWindow et ForegroundLockGuard
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         let lock_guard = ForegroundLockGuard::clear();
 
-        let target_tid = GetWindowThreadProcessId(hwnd, None);
+        let target_tid = GetWindowThreadProcessId(target_hwnd, None);
         let current_tid = GetCurrentThreadId();
         let foreground = GetForegroundWindow();
         let fg_tid = if foreground.is_invalid() || foreground.0.is_null() {
@@ -114,9 +150,9 @@ fn restore_hwnd(hwnd_raw: u64) -> Result<(), RunaError> {
             attached_target = AttachThreadInput(current_tid, target_tid, true).as_bool();
         }
 
-        // Astuce topmost : force l'activation même si SetForegroundWindow refuse.
+        // Astuce topmost : force l'activation sans toucher à Alt
         let _ = SetWindowPos(
-            hwnd,
+            target_hwnd,
             Some(HWND_TOPMOST),
             0,
             0,
@@ -125,7 +161,7 @@ fn restore_hwnd(hwnd_raw: u64) -> Result<(), RunaError> {
             SWP_NOMOVE | SWP_NOSIZE,
         );
         let _ = SetWindowPos(
-            hwnd,
+            target_hwnd,
             Some(HWND_NOTOPMOST),
             0,
             0,
@@ -134,14 +170,8 @@ fn restore_hwnd(hwnd_raw: u64) -> Result<(), RunaError> {
             SWP_NOMOVE | SWP_NOSIZE,
         );
 
-        let _ = BringWindowToTop(hwnd);
-        let mut ok = SetForegroundWindow(hwnd).as_bool();
-
-        if !ok {
-            tap_alt_key();
-            let _ = BringWindowToTop(hwnd);
-            ok = SetForegroundWindow(hwnd).as_bool();
-        }
+        let _ = BringWindowToTop(target_hwnd);
+        let ok = SetForegroundWindow(target_hwnd).as_bool();
 
         if attached_target {
             let _ = AttachThreadInput(current_tid, target_tid, false);
@@ -152,19 +182,27 @@ fn restore_hwnd(hwnd_raw: u64) -> Result<(), RunaError> {
 
         drop(lock_guard);
 
-        let now = GetForegroundWindow();
-        let now_root = if now.is_invalid() || now.0.is_null() {
-            now
-        } else {
-            let r = GetAncestor(now, GA_ROOT);
-            if r.is_invalid() || r.0.is_null() {
+        // 4. Polling actif (jusqu'à 200 ms, tranches de 15 ms) pour confirmer l'activation
+        for _ in 0..14 {
+            let now = GetForegroundWindow();
+            let now_root = if now.is_invalid() || now.0.is_null() {
                 now
             } else {
-                r
+                let r = GetAncestor(now, GA_ROOT);
+                if r.is_invalid() || r.0.is_null() {
+                    now
+                } else {
+                    r
+                }
+            };
+            if !now_root.is_invalid() && now_root.0 == target_hwnd.0 {
+                debug!(hwnd = hwnd_raw, "focus restauré et confirmé");
+                return Ok(());
             }
-        };
-        let focused = !now_root.is_invalid() && now_root.0 == hwnd.0;
-        if !ok && !focused {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+
+        if !ok {
             return Err(RunaError::WindowFocus {
                 message: "SetForegroundWindow échoué".into(),
             });
@@ -232,39 +270,9 @@ impl Drop for ForegroundLockGuard {
 }
 
 /// Flag nul pour GET (pas de broadcast).
-const SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS_ZERO: windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS =
+const SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS_ZERO:
+    windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS =
     windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
-
-/// Pulse Alt pour débloquer les restrictions SetForegroundWindow.
-fn tap_alt_key() {
-    let inputs = [
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(VK_MENU.0),
-                    wScan: 0,
-                    dwFlags: KEYBD_EVENT_FLAGS(0),
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        },
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(VK_MENU.0),
-                    wScan: 0,
-                    dwFlags: KEYEVENTF_KEYUP,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        },
-    ];
-    let _ = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-}
 
 fn capture_caret_screen() -> Option<ScreenPoint> {
     unsafe {

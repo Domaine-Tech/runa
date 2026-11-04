@@ -46,9 +46,7 @@ pub enum SelectFailure {
 }
 
 /// Chaîne : ext → wlr → XFixes (si DISPLAY) → evdev opt-in.
-pub fn select_clipboard_backend(
-    inputs: ProbeInputs,
-) -> Result<ClipboardBackend, SelectFailure> {
+pub fn select_clipboard_backend(inputs: ProbeInputs) -> Result<ClipboardBackend, SelectFailure> {
     if inputs.ext_data_control == ProbeResult::Available {
         return Ok(ClipboardBackend::ExtDataControl);
     }

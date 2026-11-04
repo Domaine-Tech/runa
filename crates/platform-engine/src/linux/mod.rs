@@ -1,7 +1,9 @@
 //! Adapter Linux Wayland / X11 — chaîne data-control → XFixes → evdev → portail.
 
+mod caret_atspi;
 mod evdev;
 mod portal;
+mod portal_inject;
 mod probe;
 mod session;
 mod wayland;
@@ -21,9 +23,7 @@ use tracing::{info, warn};
 use crate::clipboard::{ClipboardImpulse, ClipboardWatcher};
 use crate::focus::WindowFocus;
 use crate::injector::TextInjector;
-use crate::linux_select::{
-    select_clipboard_backend, ClipboardBackend, ProbeInputs, SelectFailure,
-};
+use crate::linux_select::{ClipboardBackend, ProbeInputs, SelectFailure, select_clipboard_backend};
 
 const SUPPRESS_WRITE_MS: u64 = 100;
 
@@ -151,13 +151,11 @@ impl ClipboardWatcher for LinuxClipboard {
                         message: format!("lecture wayland: {e}"),
                     })?
             }
-            Some(ClipCmdTx::X11(tx)) => {
-                tokio::task::spawn_blocking(move || x11::cmd_read(&tx))
-                    .await
-                    .map_err(|e| RunaError::Internal {
-                        message: format!("lecture x11: {e}"),
-                    })?
-            }
+            Some(ClipCmdTx::X11(tx)) => tokio::task::spawn_blocking(move || x11::cmd_read(&tx))
+                .await
+                .map_err(|e| RunaError::Internal {
+                    message: format!("lecture x11: {e}"),
+                })?,
             None => Err(RunaError::Clipboard {
                 message: "pas de backend clipboard pour la lecture (evdev seul / non démarré)"
                     .into(),
@@ -250,18 +248,18 @@ impl LinuxClipboard {
         let mut clipboard_ok = false;
 
         match backend_result {
-            Ok(
-                backend @ (ClipboardBackend::ExtDataControl | ClipboardBackend::WlrDataControl),
-            ) => match wayland::spawn_watcher(backend, tx.clone(), suppress) {
-                Ok((cmd, join)) => {
-                    runtime.cmd = Some(ClipCmdTx::Wayland(cmd));
-                    runtime.clip_join = Some(join);
-                    clipboard_ok = true;
+            Ok(backend @ (ClipboardBackend::ExtDataControl | ClipboardBackend::WlrDataControl)) => {
+                match wayland::spawn_watcher(backend, tx.clone(), suppress) {
+                    Ok((cmd, join)) => {
+                        runtime.cmd = Some(ClipCmdTx::Wayland(cmd));
+                        runtime.clip_join = Some(join);
+                        clipboard_ok = true;
+                    }
+                    Err(err) => {
+                        warn!(?err, "watcher Wayland data-control non démarré");
+                    }
                 }
-                Err(err) => {
-                    warn!(?err, "watcher Wayland data-control non démarré");
-                }
-            },
+            }
             Ok(ClipboardBackend::XFixes) => match x11::spawn_watcher(tx.clone(), suppress) {
                 Ok((cmd, join)) => {
                     runtime.cmd = Some(ClipCmdTx::X11(cmd));
@@ -353,7 +351,7 @@ impl WindowFocus for LinuxFocus {
     }
 
     async fn capture_caret(&self) -> Result<Option<ScreenPoint>, RunaError> {
-        Ok(None)
+        Ok(caret_atspi::capture_linux_caret().await)
     }
 }
 
@@ -369,15 +367,13 @@ impl LinuxInjector {
 #[async_trait]
 impl TextInjector for LinuxInjector {
     async fn paste_clipboard(&self) -> Result<(), RunaError> {
-        if !session::can_xtest_inject() {
-            return Err(RunaError::InjectionFallback {
-                message: "session Wayland : collage manuel (Ctrl+V) — texte déjà dans le presse-papiers".into(),
-            });
+        if session::can_xtest_inject() {
+            return tokio::task::spawn_blocking(x11::paste_ctrl_v)
+                .await
+                .map_err(|e| RunaError::Internal {
+                    message: format!("injection: {e}"),
+                })?;
         }
-        tokio::task::spawn_blocking(x11::paste_ctrl_v)
-            .await
-            .map_err(|e| RunaError::Internal {
-                message: format!("injection: {e}"),
-            })?
+        portal_inject::try_wayland_remote_desktop_paste().await
     }
 }

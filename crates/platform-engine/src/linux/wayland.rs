@@ -2,12 +2,12 @@
 
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self as std_mpsc, Receiver, Sender};
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use shared_types::RunaError;
 use shared_utils::should_emit_impulse;
 use tokio::sync::mpsc;
@@ -103,7 +103,11 @@ impl State {
         }
     }
 
-    fn read_current(&self, conn: &Connection, event_queue: &mut EventQueue<Self>) -> Result<String, RunaError> {
+    fn read_current(
+        &self,
+        conn: &Connection,
+        event_queue: &mut EventQueue<Self>,
+    ) -> Result<String, RunaError> {
         let info = self.current.as_ref().ok_or_else(|| RunaError::Clipboard {
             message: "aucune offre presse-papiers Wayland".into(),
         })?;
@@ -122,15 +126,20 @@ impl State {
         std::thread::sleep(Duration::from_millis(5));
         let mut file = std::fs::File::from(read_fd);
         let mut buf = Vec::new();
-        file.read_to_end(&mut buf).map_err(|e| RunaError::Clipboard {
-            message: format!("lecture pipe Wayland: {e}"),
-        })?;
+        file.read_to_end(&mut buf)
+            .map_err(|e| RunaError::Clipboard {
+                message: format!("lecture pipe Wayland: {e}"),
+            })?;
         String::from_utf8(buf).map_err(|e| RunaError::Clipboard {
             message: format!("utf-8 presse-papiers: {e}"),
         })
     }
 
-    fn set_selection_text(&mut self, text: String, qh: &QueueHandle<Self>) -> Result<(), RunaError> {
+    fn set_selection_text(
+        &mut self,
+        text: String,
+        qh: &QueueHandle<Self>,
+    ) -> Result<(), RunaError> {
         let mgr = self.manager.as_ref().ok_or_else(|| RunaError::Clipboard {
             message: "manager data-control absent".into(),
         })?;
@@ -198,7 +207,8 @@ pub fn spawn_watcher(
     let join = std::thread::Builder::new()
         .name("lin-clipboard".into())
         .spawn(move || {
-            if let Err(err) = thread_main(prefer_ext, impulse_tx, suppress_until_ms, cmd_rx, &ready_tx)
+            if let Err(err) =
+                thread_main(prefer_ext, impulse_tx, suppress_until_ms, cmd_rx, &ready_tx)
             {
                 let _ = ready_tx.send(Err(err));
             }
@@ -350,12 +360,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
             }
             if state.manager.is_none() {
                 if state.prefer_ext && interface == "ext_data_control_manager_v1" {
-                    let mgr: ExtDataControlManagerV1 =
-                        registry.bind(name, version.min(1), qh, ());
+                    let mgr: ExtDataControlManagerV1 = registry.bind(name, version.min(1), qh, ());
                     state.manager = Some(Manager::Ext(mgr));
                 } else if !state.prefer_ext && interface == "zwlr_data_control_manager_v1" {
-                    let mgr: ZwlrDataControlManagerV1 =
-                        registry.bind(name, version.min(2), qh, ());
+                    let mgr: ZwlrDataControlManagerV1 = registry.bind(name, version.min(2), qh, ());
                     state.manager = Some(Manager::Wlr(mgr));
                 }
             }

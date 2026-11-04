@@ -24,11 +24,15 @@ impl ClipboardWatcher for MacosClipboard {
     }
 
     async fn read_text(&self) -> Result<String, RunaError> {
-        Err(RunaError::unsupported("macOS clipboard read non implémenté"))
+        Err(RunaError::unsupported(
+            "macOS clipboard read non implémenté",
+        ))
     }
 
     async fn write_text(&self, _text: &str) -> Result<(), RunaError> {
-        Err(RunaError::unsupported("macOS clipboard write non implémenté"))
+        Err(RunaError::unsupported(
+            "macOS clipboard write non implémenté",
+        ))
     }
 }
 
@@ -38,7 +42,9 @@ pub struct MacosFocus;
 #[async_trait]
 impl WindowFocus for MacosFocus {
     async fn capture_foreground(&self) -> Result<WindowToken, RunaError> {
-        Err(RunaError::unsupported("macOS AX focus capture non implémenté"))
+        Err(RunaError::unsupported(
+            "macOS AX focus capture non implémenté",
+        ))
     }
 
     async fn restore(&self, _token: &WindowToken) -> Result<(), RunaError> {

@@ -29,6 +29,7 @@ pub fn blake3_file(path: &Path) -> Result<String, RunaError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
     use std::io::Write;

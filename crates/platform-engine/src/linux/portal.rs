@@ -1,7 +1,7 @@
 //! Raccourci alternatif via `ashpd` GlobalShortcuts (≠ Ctrl+C).
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use futures_util::StreamExt;
@@ -75,11 +75,13 @@ async fn listen_activated(
     impulse_tx: mpsc::Sender<ClipboardImpulse>,
     stop: Arc<AtomicBool>,
 ) -> Result<(), RunaError> {
-    let mut activated = proxy.receive_activated().await.map_err(|e| {
-        RunaError::PlatformPermission {
-            message: format!("receive_activated: {e}"),
-        }
-    })?;
+    let mut activated =
+        proxy
+            .receive_activated()
+            .await
+            .map_err(|e| RunaError::PlatformPermission {
+                message: format!("receive_activated: {e}"),
+            })?;
 
     while !stop.load(Ordering::SeqCst) {
         tokio::select! {

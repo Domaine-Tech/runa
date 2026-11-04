@@ -1,8 +1,8 @@
 //! Fallback XFixes + lecture/écriture CLIPBOARD + focus / XTest.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self as std_mpsc, Receiver, Sender};
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use shared_types::{RunaError, WindowToken};
@@ -10,14 +10,14 @@ use shared_utils::should_emit_impulse;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 use x11rb::connection::Connection;
+use x11rb::protocol::Event;
 use x11rb::protocol::xfixes::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
-    SelectionNotifyEvent, SelectionRequestEvent, Window, CLIENT_MESSAGE_EVENT, KEY_PRESS_EVENT,
-    KEY_RELEASE_EVENT, SELECTION_NOTIFY_EVENT,
+    Atom, AtomEnum, CLIENT_MESSAGE_EVENT, ClientMessageEvent, ConnectionExt as _, CreateWindowAux,
+    EventMask, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, PropMode, SELECTION_NOTIFY_EVENT,
+    SelectionNotifyEvent, SelectionRequestEvent, Window,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
-use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -280,9 +280,7 @@ fn read_clipboard(conn: &RustConnection, win: Window, atoms: &Atoms) -> Result<S
             });
         }
         match conn.poll_for_event().map_err(x_err)? {
-            Some(Event::SelectionNotify(ev))
-                if ev.property != Atom::from(AtomEnum::NONE) =>
-            {
+            Some(Event::SelectionNotify(ev)) if ev.property != Atom::from(AtomEnum::NONE) => {
                 break;
             }
             Some(Event::SelectionNotify(_)) => {
@@ -368,10 +366,7 @@ pub fn capture_foreground_pid() -> Result<WindowToken, RunaError> {
         .reply()
         .map_err(focus_err)?;
 
-    let pid = pid_reply
-        .value32()
-        .and_then(|mut i| i.next())
-        .unwrap_or(0);
+    let pid = pid_reply.value32().and_then(|mut i| i.next()).unwrap_or(0);
     Ok(WindowToken::Linux { pid })
 }
 
@@ -391,11 +386,10 @@ pub fn restore_focus(token: &WindowToken) -> Result<(), RunaError> {
     let net_pid = intern(&conn, "_NET_WM_PID").map_err(|e| focus_err(e))?;
     let net_active = intern(&conn, "_NET_ACTIVE_WINDOW").map_err(|e| focus_err(e))?;
 
-    let win = find_window_by_pid(&conn, root, net_pid, *pid)?.ok_or_else(|| {
-        RunaError::WindowFocus {
+    let win =
+        find_window_by_pid(&conn, root, net_pid, *pid)?.ok_or_else(|| RunaError::WindowFocus {
             message: format!("fenêtre pid={pid} introuvable"),
-        }
-    })?;
+        })?;
 
     let data = [1u32, x11rb::CURRENT_TIME, 0, 0, 0];
     let event = ClientMessageEvent {
@@ -443,11 +437,7 @@ fn find_window_by_pid(
     Ok(None)
 }
 
-fn window_pid(
-    conn: &RustConnection,
-    win: Window,
-    net_pid: Atom,
-) -> Result<Option<u32>, RunaError> {
+fn window_pid(conn: &RustConnection, win: Window, net_pid: Atom) -> Result<Option<u32>, RunaError> {
     let cookie = conn
         .get_property(false, win, net_pid, AtomEnum::CARDINAL, 0, 1)
         .map_err(focus_err)?;

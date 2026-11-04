@@ -11,21 +11,22 @@ use shared_types::RunaError;
 use shared_utils::should_emit_impulse;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
-use windows::core::PCWSTR;
+use windows::Win32::Foundation::GlobalFree;
 use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
     GetClipboardSequenceNumber, OpenClipboard, RemoveClipboardFormatListener, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW,
-    TranslateMessage, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HWND_MESSAGE, MSG,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLIPBOARDUPDATE, WM_CREATE, WM_DESTROY, WM_NCCREATE,
-    WM_USER, WNDCLASSEXW,
+    CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLIPBOARDUPDATE, WM_CREATE, WM_DESTROY, WM_NCCREATE, WM_USER,
+    WNDCLASSEXW,
 };
+use windows::core::PCWSTR;
 
 use crate::clipboard::{ClipboardImpulse, ClipboardWatcher};
 
@@ -353,8 +354,7 @@ unsafe extern "system" fn clipboard_wnd_proc(
                         debug!(seq, "WM_CLIPBOARDUPDATE supprimé (écriture interne)");
                     } else {
                         let now = Instant::now();
-                        if should_emit_impulse(state.has_emitted, state.last_at, now, COALESCE_MS)
-                        {
+                        if should_emit_impulse(state.has_emitted, state.last_at, now, COALESCE_MS) {
                             state.has_emitted = true;
                             state.last_at = now;
                             let impulse = ClipboardImpulse {
@@ -426,7 +426,7 @@ fn try_read_clipboard_text() -> Result<String, RunaError> {
     }
 }
 
-fn write_clipboard_utf16(text: &str) -> Result<(), RunaError> {
+fn try_write_clipboard_utf16(text: &str) -> Result<(), RunaError> {
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     wide.push(0);
     let bytes = wide.len() * 2;
@@ -436,6 +436,7 @@ fn write_clipboard_utf16(text: &str) -> Result<(), RunaError> {
         })?;
         let ptr = GlobalLock(hmem);
         if ptr.is_null() {
+            let _ = GlobalFree(Some(windows::Win32::Foundation::HGLOBAL(hmem.0)));
             return Err(RunaError::Clipboard {
                 message: "GlobalLock écriture clipboard échoué".into(),
             });
@@ -443,9 +444,13 @@ fn write_clipboard_utf16(text: &str) -> Result<(), RunaError> {
         std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr as *mut u16, wide.len());
         let _ = GlobalUnlock(hmem);
 
-        OpenClipboard(None).map_err(|e| RunaError::Clipboard {
-            message: format!("OpenClipboard write: {e}"),
-        })?;
+        if let Err(e) = OpenClipboard(None) {
+            let _ = GlobalFree(Some(windows::Win32::Foundation::HGLOBAL(hmem.0)));
+            return Err(RunaError::Clipboard {
+                message: format!("OpenClipboard write: {e}"),
+            });
+        }
+
         let result = (|| {
             EmptyClipboard().map_err(|e| RunaError::Clipboard {
                 message: format!("EmptyClipboard: {e}"),
@@ -459,11 +464,37 @@ fn write_clipboard_utf16(text: &str) -> Result<(), RunaError> {
             })?;
             Ok(())
         })();
+
         let _ = CloseClipboard();
+        if result.is_err() {
+            let _ = GlobalFree(Some(windows::Win32::Foundation::HGLOBAL(hmem.0)));
+        }
         result?;
     }
-    debug!(len = text.len(), "texte écrit dans le presse-papiers");
     Ok(())
+}
+
+fn write_clipboard_utf16(text: &str) -> Result<(), RunaError> {
+    const ATTEMPTS: usize = 5;
+    let mut last_err = None;
+    for attempt in 0..ATTEMPTS {
+        match try_write_clipboard_utf16(text) {
+            Ok(()) => {
+                debug!(len = text.len(), "texte écrit dans le presse-papiers");
+                return Ok(());
+            }
+            Err(err) => {
+                last_err = Some(err);
+                if attempt + 1 < ATTEMPTS {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+            }
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| RunaError::Clipboard {
+        message: "écriture presse-papiers échouée".into(),
+    }))
 }
 
 unsafe fn read_clipboard_text_opened() -> Result<String, RunaError> {
@@ -523,6 +554,7 @@ unsafe fn read_clipboard_text_opened() -> Result<String, RunaError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::await_holding_lock)]
 mod tests {
     use super::*;
 

@@ -3,9 +3,9 @@
 #![allow(unsafe_code)]
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self as std_mpsc, Sender};
-use std::sync::Arc;
 use std::time::Duration;
 
 use shared_types::RunaError;

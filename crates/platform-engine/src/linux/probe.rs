@@ -1,9 +1,7 @@
 //! Sondes data-control (ext / wlr) sans démarrer le watcher.
 
 use tracing::debug;
-use wayland_client::{
-    protocol::wl_registry, Connection, Dispatch, QueueHandle,
-};
+use wayland_client::{Connection, Dispatch, QueueHandle, protocol::wl_registry};
 
 use crate::linux_select::ProbeResult;
 

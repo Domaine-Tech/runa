@@ -8,4 +8,8 @@ pub trait WindowFocus: Send + Sync {
     async fn restore(&self, token: &WindowToken) -> Result<(), RunaError>;
     /// Position écran du caret / sélection si accessible ; `None` sinon.
     async fn capture_caret(&self) -> Result<Option<ScreenPoint>, RunaError>;
+    /// Indique si le jeton de fenêtre cible est toujours valide et présent.
+    async fn is_valid(&self, token: &WindowToken) -> bool {
+        !matches!(token, WindowToken::Unknown)
+    }
 }

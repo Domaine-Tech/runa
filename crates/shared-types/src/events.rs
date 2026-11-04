@@ -20,4 +20,16 @@ pub enum IpcEvent {
     TriggerFired,
     Inference,
     ModelDownload,
+    UiThemeChanged,
+}
+
+impl IpcEvent {
+    pub const fn event_name(self) -> &'static str {
+        match self {
+            Self::TriggerFired => "trigger_fired",
+            Self::Inference => "inference",
+            Self::ModelDownload => "model_download",
+            Self::UiThemeChanged => "ui_theme_changed",
+        }
+    }
 }

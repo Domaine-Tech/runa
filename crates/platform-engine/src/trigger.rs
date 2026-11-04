@@ -7,8 +7,8 @@ use shared_utils::{InstantMillis, SequenceDetector, SequenceOutcome};
 use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, info, warn};
 
-use crate::clipboard::ClipboardImpulse;
 use crate::PlatformStack;
+use crate::clipboard::ClipboardImpulse;
 
 /// Port d'orchestration Ctrl+C+C.
 #[async_trait]
@@ -217,6 +217,7 @@ async fn read_clipboard_with_retry(
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
 mod mock_tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -225,10 +226,10 @@ mod mock_tests {
     use shared_types::{AppConfig, ScreenPoint, WindowToken};
 
     use super::*;
+    use crate::PlatformStack;
     use crate::clipboard::{ClipboardImpulse, ClipboardWatcher};
     use crate::focus::WindowFocus;
     use crate::injector::TextInjector;
-    use crate::PlatformStack;
 
     #[derive(Default)]
     struct MockShared {
@@ -275,11 +276,7 @@ mod mock_tests {
     #[async_trait]
     impl WindowFocus for MockFocus {
         async fn capture_foreground(&self) -> Result<WindowToken, RunaError> {
-            self.shared
-                .focus_order
-                .lock()
-                .expect("lock")
-                .push("focus");
+            self.shared.focus_order.lock().expect("lock").push("focus");
             Ok(WindowToken::Unknown)
         }
 
@@ -288,11 +285,7 @@ mod mock_tests {
         }
 
         async fn capture_caret(&self) -> Result<Option<ScreenPoint>, RunaError> {
-            self.shared
-                .focus_order
-                .lock()
-                .expect("lock")
-                .push("caret");
+            self.shared.focus_order.lock().expect("lock").push("caret");
             Ok(Some(ScreenPoint { x: 10, y: 20 }))
         }
     }
@@ -416,7 +409,12 @@ mod mock_tests {
 }
 
 #[cfg(all(test, target_os = "windows"))]
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::await_holding_lock
+)]
 mod windows_smoke {
     use std::sync::Arc;
     use std::time::Duration;
@@ -426,7 +424,7 @@ mod windows_smoke {
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
-    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 
     use super::*;
     use crate::create_platform_stack;
@@ -493,9 +491,7 @@ mod windows_smoke {
     }
 
     /// Ignore le preview (texte vide) et attend l'événement hydraté.
-    async fn recv_hydrated_trigger(
-        rx: &mut broadcast::Receiver<TriggerEvent>,
-    ) -> TriggerEvent {
+    async fn recv_hydrated_trigger(rx: &mut broadcast::Receiver<TriggerEvent>) -> TriggerEvent {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());

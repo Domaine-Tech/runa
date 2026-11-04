@@ -1,4 +1,4 @@
-use crate::time::{elapsed_ms, InstantMillis};
+use crate::time::{InstantMillis, elapsed_ms};
 
 /// Résultat d'une impulsion enregistrée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,10 +85,7 @@ mod tests {
         let t0 = InstantMillis::from_millis(1_000);
         assert_eq!(det.record(t0), SequenceOutcome::Armed { hits: 1 });
         let t1 = InstantMillis::from_millis(1_250);
-        assert_eq!(
-            det.record(t1),
-            SequenceOutcome::Fired { sequence_ms: 250 }
-        );
+        assert_eq!(det.record(t1), SequenceOutcome::Fired { sequence_ms: 250 });
     }
 
     #[test]
@@ -99,10 +96,7 @@ mod tests {
         let t1 = InstantMillis::from_millis(500);
         assert_eq!(det.record(t1), SequenceOutcome::Armed { hits: 1 });
         let t2 = InstantMillis::from_millis(700);
-        assert_eq!(
-            det.record(t2),
-            SequenceOutcome::Fired { sequence_ms: 200 }
-        );
+        assert_eq!(det.record(t2), SequenceOutcome::Fired { sequence_ms: 200 });
     }
 
     #[test]
@@ -121,10 +115,7 @@ mod tests {
         let t0 = InstantMillis::from_millis(0);
         assert_eq!(det.record(t0), SequenceOutcome::Armed { hits: 1 });
         let t1 = InstantMillis::from_millis(400);
-        assert_eq!(
-            det.record(t1),
-            SequenceOutcome::Fired { sequence_ms: 400 }
-        );
+        assert_eq!(det.record(t1), SequenceOutcome::Fired { sequence_ms: 400 });
     }
 
     #[test]
@@ -135,9 +126,6 @@ mod tests {
         let t2 = InstantMillis::from_millis(100);
         assert_eq!(det.record(t0), SequenceOutcome::Armed { hits: 1 });
         assert_eq!(det.record(t1), SequenceOutcome::Armed { hits: 2 });
-        assert_eq!(
-            det.record(t2),
-            SequenceOutcome::Fired { sequence_ms: 100 }
-        );
+        assert_eq!(det.record(t2), SequenceOutcome::Fired { sequence_ms: 100 });
     }
 }
