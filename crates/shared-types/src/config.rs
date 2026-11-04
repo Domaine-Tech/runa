@@ -1,8 +1,18 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use crate::history::HistoryConfig;
+
 fn default_launch_at_login() -> bool {
     true
+}
+
+/// Ton ou snippet personnalisé défini par l'utilisateur (BL-006).
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+pub struct CustomTone {
+    pub id: String,
+    pub label: String,
+    pub prompt_instructions: String,
 }
 
 /// Configuration applicative (chargée depuis TOML via `shared-utils`).
@@ -14,6 +24,9 @@ pub struct AppConfig {
     /// Lancer Runa au démarrage de la session OS (défaut : oui).
     #[serde(default = "default_launch_at_login")]
     pub launch_at_login: bool,
+    /// Configuration de l'historique local (BL-001).
+    #[serde(default)]
+    pub history: HistoryConfig,
 }
 
 fn default_linux_portal_shortcut() -> String {
@@ -33,13 +46,16 @@ pub struct TriggerConfig {
     /// Raccourci alternatif ashpd GlobalShortcuts (≠ Ctrl+C).
     #[serde(default = "default_linux_portal_shortcut")]
     pub linux_portal_shortcut: String,
+    /// Mode correction inline sans popup (BL-004).
+    #[serde(default)]
+    pub inline_replace_mode: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct AiConfig {
     pub model_path: String,
     pub n_ctx: u32,
-    /// −1 = auto GPU layers.
+    /// −1 = auto GPU layers, 0 = CPU seul, >0 = couches explicites.
     pub n_gpu_layers: i32,
     /// `None` = modèle résident. `#[serde(default)]` : configs TOML
     /// sans la clé (toml 0.8 omet `None` à l’écriture) restent valides.
@@ -48,6 +64,9 @@ pub struct AiConfig {
     pub max_tokens: u32,
     pub temperature_correct: f32,
     pub temperature_translate: f32,
+    /// Tons personnalisés définis par l'utilisateur (BL-006).
+    #[serde(default)]
+    pub custom_tones: Vec<CustomTone>,
 }
 
 /// Mode d'apparence (clair / sombre / système).
@@ -69,6 +88,7 @@ pub enum AccentPreset {
     Slate,
     Emerald,
     Amber,
+    Custom,
 }
 
 /// Densité de l'UI (la popup force toujours `compact` côté front).
@@ -90,6 +110,10 @@ pub struct UiConfig {
     pub theme_mode: ThemeMode,
     pub accent: AccentPreset,
     pub density: UiDensity,
+    /// Teinte d'accent libre au format hex (ex. "#6366f1") si accent == Custom (BL-010).
+    pub custom_accent_hex: Option<String>,
+    /// Police d'écriture (sans, serif, mono) (BL-010).
+    pub font_family: Option<String>,
 }
 
 impl Default for UiConfig {
@@ -100,6 +124,8 @@ impl Default for UiConfig {
             theme_mode: ThemeMode::Dark,
             accent: AccentPreset::Indigo,
             density: UiDensity::Comfortable,
+            custom_accent_hex: None,
+            font_family: None,
         }
     }
 }
@@ -113,6 +139,7 @@ impl Default for AppConfig {
                 macos_poll_ms: 75,
                 linux_evdev_opt_in: false,
                 linux_portal_shortcut: default_linux_portal_shortcut(),
+                inline_replace_mode: false,
             },
             ai: AiConfig {
                 model_path: String::new(),
@@ -122,9 +149,11 @@ impl Default for AppConfig {
                 max_tokens: 512,
                 temperature_correct: 0.3,
                 temperature_translate: 0.2,
+                custom_tones: Vec::new(),
             },
             ui: UiConfig::default(),
             launch_at_login: true,
+            history: HistoryConfig::default(),
         }
     }
 }

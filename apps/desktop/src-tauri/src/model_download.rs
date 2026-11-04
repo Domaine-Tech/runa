@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use shared_types::{ModelDownloadEvent, RunaError};
 use shared_utils::{
-    blake3_file, default_model_path, models_dir, DEFAULT_MODEL_BLAKE3, DEFAULT_MODEL_URL,
+    DEFAULT_MODEL_BLAKE3, DEFAULT_MODEL_URL, blake3_file, default_model_path, models_dir,
 };
 use tokio::sync::broadcast;
 use tracing::{info, warn};
@@ -124,9 +124,7 @@ fn download_model_file(
     }
 
     let total = response.content_length();
-    let _ = events.send(ModelDownloadEvent::Started {
-        total_bytes: total,
-    });
+    let _ = events.send(ModelDownloadEvent::Started { total_bytes: total });
 
     let mut file = File::create(&partial).map_err(|e| RunaError::Internal {
         message: format!("création {}: {e}", partial.display()),
@@ -193,4 +191,3 @@ fn partial_path(dest: &Path) -> PathBuf {
     p.push(".partial");
     PathBuf::from(p)
 }
-

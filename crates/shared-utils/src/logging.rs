@@ -1,5 +1,5 @@
 use shared_types::RunaError;
-use tracing_subscriber::{fmt, EnvFilter};
+use tracing_subscriber::{EnvFilter, fmt};
 
 /// Initialise `tracing` une seule fois (idempotent via try_init).
 pub fn init_tracing(default_level: &str) -> Result<(), RunaError> {

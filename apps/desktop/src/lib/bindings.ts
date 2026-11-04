@@ -6,9 +6,9 @@
 
 
 export const commands = {
-async correct(text: string, tone: Tone, context: WritingContext) : Promise<Result<number, RunaError>> {
+async correct(text: string, tone: Tone, context: WritingContext, customToneId: string | null) : Promise<Result<number, RunaError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("correct", { text, tone, context }) };
+    return { status: "ok", data: await TAURI_INVOKE("correct", { text, tone, context, customToneId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -65,9 +65,9 @@ async getConfig() : Promise<Result<AppConfig, RunaError>> {
 /**
  * Met à jour le thème UI, persiste le TOML et notifie toutes les fenêtres.
  */
-async setUiTheme(themeMode: ThemeMode, accent: AccentPreset, density: UiDensity) : Promise<Result<UiConfig, RunaError>> {
+async setUiTheme(themeMode: ThemeMode, accent: AccentPreset, density: UiDensity, customAccentHex: string | null, fontFamily: string | null) : Promise<Result<UiConfig, RunaError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("set_ui_theme", { themeMode, accent, density }) };
+    return { status: "ok", data: await TAURI_INVOKE("set_ui_theme", { themeMode, accent, density, customAccentHex, fontFamily }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -107,6 +107,70 @@ async downloadModel() : Promise<Result<null, RunaError>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async setAiGpuLayers(nGpuLayers: number) : Promise<Result<number, RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_ai_gpu_layers", { nGpuLayers }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setInlineReplaceMode(enabled: boolean) : Promise<Result<boolean, RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_inline_replace_mode", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async saveCustomTone(tone: CustomTone) : Promise<Result<CustomTone[], RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_custom_tone", { tone }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async deleteCustomTone(id: string) : Promise<Result<CustomTone[], RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_custom_tone", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getHistory() : Promise<Result<HistoryEntry[], RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_history") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clearHistory() : Promise<Result<null, RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clear_history") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async saveHistoryEntry(entry: HistoryEntry) : Promise<Result<null, RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_history_entry", { entry }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setHistoryConfig(history: HistoryConfig) : Promise<Result<HistoryConfig, RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_history_config", { history }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -123,17 +187,21 @@ async downloadModel() : Promise<Result<null, RunaError>> {
 /**
  * Accent de marque (presets, pas de couleur libre).
  */
-export type AccentPreset = "indigo" | "slate" | "emerald" | "amber"
+export type AccentPreset = "indigo" | "slate" | "emerald" | "amber" | "custom"
 export type AiConfig = { model_path: string; n_ctx: number; 
 /**
- * −1 = auto GPU layers.
+ * −1 = auto GPU layers, 0 = CPU seul, >0 = couches explicites.
  */
 n_gpu_layers: number; 
 /**
  * `None` = modèle résident. `#[serde(default)]` : configs TOML
  * sans la clé (toml 0.8 omet `None` à l’écriture) restent valides.
  */
-keep_alive_ms?: number | null; max_tokens: number; temperature_correct: number; temperature_translate: number }
+keep_alive_ms?: number | null; max_tokens: number; temperature_correct: number; temperature_translate: number; 
+/**
+ * Tons personnalisés définis par l'utilisateur (BL-006).
+ */
+custom_tones?: CustomTone[] }
 /**
  * Configuration applicative (chargée depuis TOML via `shared-utils`).
  */
@@ -141,20 +209,53 @@ export type AppConfig = { trigger: TriggerConfig; ai: AiConfig; ui: UiConfig;
 /**
  * Lancer Runa au démarrage de la session OS (défaut : oui).
  */
-launch_at_login?: boolean }
+launch_at_login?: boolean; 
+/**
+ * Configuration de l'historique local (BL-001).
+ */
+history?: HistoryConfig }
+/**
+ * Ton ou snippet personnalisé défini par l'utilisateur (BL-006).
+ */
+export type CustomTone = { id: string; label: string; prompt_instructions: string }
 export type DiffKind = "equal" | "insert" | "delete"
 /**
  * Segment de diff mot-à-mot pour l'affichage UI.
  */
 export type DiffSpan = { kind: DiffKind; text: string }
 /**
+ * Configuration de l'historique des corrections / traductions (BL-001).
+ * Désactivé par défaut (opt-in strict pour respect des PII).
+ */
+export type HistoryConfig = { enabled: boolean; max_entries: number }
+/**
+ * Entrée d'historique local.
+ */
+export type HistoryEntry = { id: string; timestamp_ms: number; mode: HistoryMode; source_text: string; result_text: string }
+/**
+ * Mode d'opération consigné dans l'historique (BL-001).
+ */
+export type HistoryMode = "correct" | "translate"
+/**
+ * Événements de streaming du moteur IA vers l'UI.
+ */
+export type InferenceEvent = { type: "started"; generation_id: number } | { type: "token"; generation_id: number; text: string } | { type: "done"; generation_id: number; full_text: string } | { type: "cancelled"; generation_id: number } | { type: "error"; generation_id: number; error: RunaError }
+/**
  * Langues supportées pour la traduction.
  */
-export type Language = "auto" | "fr" | "en" | "es" | "de"
+export type Language = "auto" | "fr" | "en" | "es" | "de" | "it" | "pt" | "ja"
+/**
+ * Progression du téléchargement explicite du modèle GGUF.
+ */
+export type ModelDownloadEvent = { type: "started"; total_bytes: number | null } | { type: "progress"; downloaded_bytes: number; total_bytes: number | null } | { type: "done"; path: string } | { type: "error"; error: RunaError }
 /**
  * Erreur unifiée de l'application. Seule surface d'erreur publique inter-crates et IPC.
  */
 export type RunaError = { kind: "unsupported"; message: string } | { kind: "platform_permission"; message: string } | { kind: "clipboard"; message: string } | { kind: "window_focus"; message: string } | { kind: "injection_fallback"; message: string } | { kind: "ai_engine"; message: string } | { kind: "model_unavailable"; message: string } | { kind: "config"; message: string } | { kind: "invalid_input"; message: string } | { kind: "cancelled" } | { kind: "internal"; message: string }
+/**
+ * Point écran en pixels physiques (origine haut-gauche).
+ */
+export type ScreenPoint = { x: number; y: number }
 /**
  * Mode d'apparence (clair / sombre / système).
  */
@@ -162,7 +263,7 @@ export type ThemeMode = "system" | "dark" | "light"
 /**
  * Tons de reformulation pour l'onglet Correction.
  */
-export type Tone = "formal" | "concise" | "fluid"
+export type Tone = "faithful" | "formal" | "concise" | "fluid"
 export type TriggerConfig = { 
 /**
  * Fenêtre maximale entre deux impulsions (ms).
@@ -183,16 +284,44 @@ linux_evdev_opt_in: boolean;
 /**
  * Raccourci alternatif ashpd GlobalShortcuts (≠ Ctrl+C).
  */
-linux_portal_shortcut?: string }
+linux_portal_shortcut?: string; 
+/**
+ * Mode correction inline sans popup (BL-004).
+ */
+inline_replace_mode?: boolean }
+/**
+ * Événement émis lorsque la séquence Ctrl+C+C est détectée.
+ */
+export type TriggerEvent = { clipboard_text: string; origin: WindowToken; sequence_ms: number; 
+/**
+ * Position caret / sélection (écran) si disponible — pour placer la popup.
+ */
+caret: ScreenPoint | null }
 /**
  * `#[serde(default)]` au niveau struct : configs TOML sans les clés thème
  * restent valides (remplies via `Default`) ; specta exporte des champs requis.
  */
-export type UiConfig = { popup_width: number; popup_height: number; theme_mode: ThemeMode; accent: AccentPreset; density: UiDensity }
+export type UiConfig = { popup_width: number; popup_height: number; theme_mode: ThemeMode; accent: AccentPreset; density: UiDensity; 
+/**
+ * Teinte d'accent libre au format hex (ex. "#6366f1") si accent == Custom (BL-010).
+ */
+custom_accent_hex: string | null; 
+/**
+ * Police d'écriture (sans, serif, mono) (BL-010).
+ */
+font_family: string | null }
 /**
  * Densité de l'UI (la popup force toujours `compact` côté front).
  */
 export type UiDensity = "compact" | "comfortable"
+/**
+ * Jeton opaque de la fenêtre active capturée avant l'ouverture de la popup.
+ */
+export type WindowToken = { platform: "windows"; hwnd: number } | { platform: "macos"; pid: number } | { platform: "linux"; pid: number } | 
+/**
+ * Placeholder lorsque la capture n'est pas encore implémentée.
+ */
+{ platform: "unknown" }
 /**
  * Contexte de rédaction pour la reformulation (axe orthogonal au ton).
  */

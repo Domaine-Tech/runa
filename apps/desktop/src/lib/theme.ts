@@ -1,5 +1,12 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { AccentPreset, ThemeMode, UiConfig, UiDensity } from "./bindings";
+import type {
+  AccentPreset,
+  ThemeMode,
+  Tone,
+  UiConfig,
+  UiDensity,
+  WritingContext,
+} from "./bindings";
 
 export type ResolvedAppearance = "dark" | "light";
 
@@ -7,6 +14,8 @@ export type ThemeUi = {
   theme_mode: ThemeMode;
   accent: AccentPreset;
   density: UiDensity;
+  custom_accent_hex?: string | null;
+  font_family?: string | null;
 };
 
 let mediaListener: ((e: MediaQueryListEvent) => void) | null = null;
@@ -41,7 +50,13 @@ async function syncNativeTheme(mode: ThemeMode): Promise<void> {
   }
 }
 
-function attachSystemListener(mode: ThemeMode, accent: AccentPreset, density: UiDensity) {
+function attachSystemListener(
+  mode: ThemeMode,
+  accent: AccentPreset,
+  density: UiDensity,
+  customAccentHex?: string | null,
+  fontFamily?: string | null,
+) {
   if (mediaQuery && mediaListener) {
     mediaQuery.removeEventListener("change", mediaListener);
     mediaQuery = null;
@@ -52,7 +67,7 @@ function attachSystemListener(mode: ThemeMode, accent: AccentPreset, density: Ui
   }
   mediaQuery = window.matchMedia("(prefers-color-scheme: light)");
   mediaListener = () => {
-    applyThemeAttributes(mode, accent, density);
+    applyThemeAttributes(mode, accent, density, customAccentHex, fontFamily);
   };
   mediaQuery.addEventListener("change", mediaListener);
 }
@@ -61,11 +76,31 @@ function applyThemeAttributes(
   mode: ThemeMode,
   accent: AccentPreset,
   density: UiDensity,
+  customAccentHex?: string | null,
+  fontFamily?: string | null,
 ): void {
   const root = document.documentElement;
   root.dataset.appearance = resolveAppearance(mode);
   root.dataset.accent = accent;
   root.dataset.density = density;
+
+  if (accent === "custom" && customAccentHex) {
+    root.style.setProperty("--runa-accent", customAccentHex);
+    root.style.setProperty("--runa-accent-hover", customAccentHex);
+    root.style.setProperty("--runa-accent-subtle", `${customAccentHex}25`);
+    root.style.setProperty("--runa-accent-fg", "#ffffff");
+  } else {
+    root.style.removeProperty("--runa-accent");
+    root.style.removeProperty("--runa-accent-hover");
+    root.style.removeProperty("--runa-accent-subtle");
+    root.style.removeProperty("--runa-accent-fg");
+  }
+
+  if (fontFamily && fontFamily !== "system") {
+    root.style.setProperty("--runa-font-family", fontFamily);
+  } else {
+    root.style.removeProperty("--runa-font-family");
+  }
 }
 
 /** Normalise une UiConfig partielle (configs TOML anciennes / export specta). */
@@ -76,6 +111,8 @@ export function normalizeThemeUi(
     theme_mode: ui?.theme_mode ?? "dark",
     accent: ui?.accent ?? "indigo",
     density: ui?.density ?? "comfortable",
+    custom_accent_hex: ui?.custom_accent_hex ?? null,
+    font_family: ui?.font_family ?? null,
   };
 }
 
@@ -90,8 +127,20 @@ export function applyTheme(
   const normalized = normalizeThemeUi(ui);
   const density: UiDensity =
     options?.forceCompact === true ? "compact" : normalized.density;
-  applyThemeAttributes(normalized.theme_mode, normalized.accent, density);
-  attachSystemListener(normalized.theme_mode, normalized.accent, density);
+  applyThemeAttributes(
+    normalized.theme_mode,
+    normalized.accent,
+    density,
+    normalized.custom_accent_hex,
+    normalized.font_family,
+  );
+  attachSystemListener(
+    normalized.theme_mode,
+    normalized.accent,
+    density,
+    normalized.custom_accent_hex,
+    normalized.font_family,
+  );
   void syncNativeTheme(normalized.theme_mode);
 }
 
@@ -106,6 +155,13 @@ export const ACCENT_OPTIONS: { id: AccentPreset; label: string }[] = [
   { id: "slate", label: "Ardoise" },
   { id: "emerald", label: "Émeraude" },
   { id: "amber", label: "Ambre" },
+  { id: "custom", label: "Libre" },
+];
+
+export const FONT_OPTIONS: { id: string; label: string }[] = [
+  { id: "system", label: "Défaut" },
+  { id: "ui-monospace, monospace", label: "Mono" },
+  { id: "ui-serif, Georgia, serif", label: "Sérif" },
 ];
 
 export const DENSITY_OPTIONS: { id: UiDensity; label: string }[] = [
@@ -113,13 +169,14 @@ export const DENSITY_OPTIONS: { id: UiDensity; label: string }[] = [
   { id: "compact", label: "Compact" },
 ];
 
-export const TONE_LABELS: Record<"formal" | "concise" | "fluid", string> = {
+export const TONE_LABELS: Record<Tone, string> = {
+  faithful: "Fidèle",
+  fluid: "Fluide",
   formal: "Formel",
   concise: "Concis",
-  fluid: "Fluide",
 };
 
-export const CONTEXT_LABELS: Record<"mail" | "chat" | "note", string> = {
+export const CONTEXT_LABELS: Record<WritingContext, string> = {
   mail: "Mail",
   chat: "Chat",
   note: "Note",

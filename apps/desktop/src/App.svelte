@@ -6,40 +6,38 @@
   import ActionBar from "./components/ActionBar.svelte";
   import AppearanceMenu from "./components/AppearanceMenu.svelte";
   import AppHeader from "./components/AppHeader.svelte";
+  import HistoryPanel from "./components/HistoryPanel.svelte";
   import LanguageBar from "./components/LanguageBar.svelte";
   import ResultPanel from "./components/ResultPanel.svelte";
   import ToneBar from "./components/ToneBar.svelte";
   import {
     commands,
     type AccentPreset,
+    type InferenceEvent,
+    type ModelDownloadEvent,
+    type RunaError,
     type ThemeMode,
+    type TriggerEvent,
     type UiConfig,
     type UiDensity,
   } from "./lib/bindings";
-  import type {
-    InferenceEvent,
-    ModelDownloadEvent,
-    TriggerEvent,
-  } from "./lib/events";
   import { store } from "./lib/store.svelte";
   import { applyTheme, normalizeThemeUi } from "./lib/theme";
 
   let themeMode = $state<ThemeMode>("dark");
   let accent = $state<AccentPreset>("indigo");
   let density = $state<UiDensity>("comfortable");
+  let customAccentHex = $state<string | null>(null);
+  let fontFamily = $state<string | null>(null);
   let launchAtLogin = $state(true);
   let appVersion = $state("");
   let modelPath = $state("");
   let downloadBusy = $state(false);
   let downloadLabel = $state<string | null>(null);
 
-  function formatError(err: {
-    kind: string;
-    message?: string;
-  }): string {
+  function formatError(err: RunaError): string {
     if (err.kind === "cancelled") return "annulé";
-    if (typeof err.message === "string") return err.message;
-    return String(err.kind);
+    return err.message;
   }
 
   function applyUiConfig(ui: UiConfig) {
@@ -47,6 +45,8 @@
     themeMode = normalized.theme_mode;
     accent = normalized.accent;
     density = normalized.density;
+    customAccentHex = normalized.custom_accent_hex ?? null;
+    fontFamily = normalized.font_family ?? null;
     applyTheme(normalized, { forceCompact: store.windowMode === "popup" });
   }
 
@@ -79,11 +79,15 @@
     themeMode: ThemeMode;
     accent: AccentPreset;
     density: UiDensity;
+    customAccentHex?: string | null;
+    fontFamily?: string | null;
   }) {
     const result = await commands.setUiTheme(
       next.themeMode,
       next.accent,
       next.density,
+      next.customAccentHex !== undefined ? next.customAccentHex : customAccentHex,
+      next.fontFamily !== undefined ? next.fontFamily : fontFamily,
     );
     if (result.status === "ok") {
       applyUiConfig(result.data);
@@ -104,11 +108,29 @@
     }
   }
 
+  async function onGpuLayers(layers: number) {
+    store.gpuLayers = layers;
+    const result = await commands.setAiGpuLayers(layers);
+    if (result.status === "error") {
+      store.errorMessage = formatError(result.error);
+    }
+  }
+
+  async function onInlineReplaceMode(enabled: boolean) {
+    store.inlineReplaceMode = enabled;
+    const result = await commands.setInlineReplaceMode(enabled);
+    if (result.status === "error") {
+      store.errorMessage = formatError(result.error);
+    }
+  }
+
   onMount(() => {
     let unlistenTrigger: (() => void) | undefined;
     let unlistenInference: (() => void) | undefined;
     let unlistenTheme: (() => void) | undefined;
     let unlistenDownload: (() => void) | undefined;
+    let unlistenInline: (() => void) | undefined;
+    let unlistenFocus: (() => void) | undefined;
     const win = getCurrentWindow();
     const label = win.label;
     store.windowMode = label === "main" ? "main" : "popup";
@@ -125,6 +147,10 @@
         applyUiConfig(cfg.data.ui);
         modelPath = cfg.data.ai.model_path;
         launchAtLogin = cfg.data.launch_at_login ?? true;
+        store.customTones = cfg.data.ai.custom_tones ?? [];
+        store.gpuLayers = cfg.data.ai.n_gpu_layers;
+        store.historyEnabled = cfg.data.history?.enabled ?? false;
+        store.inlineReplaceMode = cfg.data.trigger.inline_replace_mode ?? false;
       } else {
         applyTheme(
           { theme_mode: "dark", accent: "indigo", density: "comfortable" },
@@ -135,6 +161,13 @@
       unlistenTheme = await listen<UiConfig>("ui_theme_changed", (event) => {
         applyUiConfig(event.payload);
       });
+
+      unlistenInline = await listen<boolean>(
+        "inline_replace_mode_changed",
+        (event) => {
+          store.inlineReplaceMode = event.payload;
+        },
+      );
 
       if (store.windowMode === "popup") {
         // Show/focus : uniquement côté Rust (bridge) — pas de second show ici.
@@ -151,6 +184,12 @@
         });
       } else {
         void refreshCanReplace();
+        unlistenTrigger = await listen<TriggerEvent>("trigger_fired", (event) => {
+          store.canReplace = event.payload.origin.platform !== "unknown";
+        });
+        unlistenFocus = await win.listen("tauri://focus", () => {
+          void refreshCanReplace();
+        });
         unlistenDownload = await listen<ModelDownloadEvent>(
           "model_download",
           (event) => {
@@ -199,14 +238,28 @@
         }
       }
 
-      unlistenInference = await listen<InferenceEvent>("inference", async (event) => {
+      unlistenInference = await listen<InferenceEvent>("inference", (event) => {
         store.onInference(event.payload);
-        if (
-          event.payload.type === "done" &&
-          (store.activeGenerationId === null ||
-            event.payload.generation_id === store.activeGenerationId)
-        ) {
-          await refreshDiff();
+        if (event.payload.type === "done") {
+          void refreshDiff();
+          if (store.historyEnabled && store.clipboardText.trim()) {
+            const mode = store.activeTab === "translate" ? "translate" : "correct";
+            void commands.saveHistoryEntry({
+              id: `hist-${Date.now()}`,
+              timestamp_ms: Date.now(),
+              mode,
+              source_text: store.clipboardText,
+              result_text: event.payload.full_text,
+            });
+          }
+          if (
+            store.windowMode === "popup" &&
+            store.inlineReplaceMode &&
+            store.canReplace &&
+            event.payload.full_text.trim()
+          ) {
+            void onEnter();
+          }
         }
       });
     })();
@@ -216,6 +269,8 @@
       unlistenInference?.();
       unlistenTheme?.();
       unlistenDownload?.();
+      unlistenInline?.();
+      unlistenFocus?.();
     };
   });
 
@@ -225,6 +280,7 @@
       store.clipboardText,
       store.tone,
       store.context,
+      store.activeCustomToneId ?? null,
     );
     if (result.status === "ok") {
       store.beginGeneration(result.data);
@@ -247,12 +303,27 @@
   }
 
   async function onEnter() {
+    if (store.streaming || store.replacing) return;
+    const textToApply = store.resultText || store.clipboardText;
+    if (!textToApply.trim()) return;
+
     store.errorMessage = null;
-    const result = await commands.applyReplacement(
-      store.resultText || store.clipboardText,
-    );
-    if (result.status === "error") {
-      store.errorMessage = formatError(result.error);
+    store.replacing = true;
+    try {
+      const result = await commands.applyReplacement(textToApply);
+      if (result.status === "error") {
+        store.errorMessage = formatError(result.error);
+        if (store.windowMode === "popup") {
+          try {
+            await getCurrentWindow().show();
+            await getCurrentWindow().setFocus();
+          } catch {
+            // best-effort
+          }
+        }
+      }
+    } finally {
+      store.replacing = false;
     }
   }
 
@@ -297,7 +368,9 @@
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      void onEnter();
+      if (!store.streaming && !store.replacing && store.canReplace) {
+        void onEnter();
+      }
     }
     if (e.key === "Escape") {
       e.preventDefault();
@@ -348,8 +421,14 @@
           {themeMode}
           {accent}
           {density}
+          {customAccentHex}
+          {fontFamily}
+          gpuLayers={store.gpuLayers}
+          inlineReplaceMode={store.inlineReplaceMode}
           {launchAtLogin}
           onchange={(next) => void persistTheme(next)}
+          onGpuLayers={(l) => void onGpuLayers(l)}
+          onInlineReplaceMode={(m) => void onInlineReplaceMode(m)}
           onLaunchAtLogin={(enabled) => void persistLaunchAtLogin(enabled)}
         />
       {/if}
@@ -368,69 +447,92 @@
         oncontext={(c) => (store.context = c)}
         onrun={() => void runCorrect()}
       />
-    {:else}
+    {:else if store.activeTab === "translate"}
       <LanguageBar
         target={store.targetLang}
         onchange={(lang) => (store.targetLang = lang)}
         onrun={() => void runTranslate()}
       />
+    {:else}
+      <HistoryPanel
+        onuse={(text) => {
+          store.clipboardText = text;
+          store.activeTab = "correct";
+        }}
+      />
     {/if}
 
-    {#if store.windowMode === "main"}
-      {#if !modelPath.trim() || downloadBusy}
-        <div
-          class="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-runa-border bg-runa-panel px-3 py-2 text-xs"
-        >
-          <span class="text-runa-muted">Modèle local</span>
-          <span class="min-w-0 flex-1 truncate text-runa-text" title={modelPath}>
-            {modelPath || "non installé"}
-          </span>
-          {#if !downloadBusy}
-            <button
-              type="button"
-              class="rounded-lg bg-runa-chip px-3 py-1.5 text-runa-text hover:bg-runa-chipHover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-runa-accent"
-              onclick={() => void onDownloadModel()}
-            >
-              Télécharger le modèle
-            </button>
-          {/if}
-          {#if downloadLabel}
-            <span class="w-full text-runa-muted">{downloadLabel}</span>
+    {#if store.activeTab !== "history"}
+      {#if store.windowMode === "main"}
+        {#if !modelPath.trim() || downloadBusy}
+          <div
+            class="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-runa-border bg-runa-panel px-3 py-2 text-xs"
+          >
+            <span class="text-runa-muted">Modèle local</span>
+            <span class="min-w-0 flex-1 truncate text-runa-text" title={modelPath}>
+              {modelPath || "non installé"}
+            </span>
+            {#if !downloadBusy}
+              <button
+                type="button"
+                class="rounded-lg bg-runa-chip px-3 py-1.5 text-runa-text hover:bg-runa-chipHover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-runa-accent"
+                onclick={() => void onDownloadModel()}
+              >
+                Télécharger le modèle
+              </button>
+            {/if}
+            {#if downloadLabel}
+              <span class="w-full text-runa-muted">{downloadLabel}</span>
+            {/if}
+          </div>
+        {/if}
+        <div class="mb-1 flex items-center justify-between text-xs text-runa-muted">
+          <label class="uppercase tracking-wider" for="source">Source</label>
+          {#if store.clipboardText.trim()}
+            <div class="flex items-center gap-2">
+              <span class="text-[11px]">
+                {store.clipboardText.trim().split(/\s+/).filter(Boolean).length} {store.clipboardText.trim().split(/\s+/).filter(Boolean).length > 1 ? "mots" : "mot"} · {store.clipboardText.length} car.
+              </span>
+              <button
+                type="button"
+                class="text-[11px] text-runa-muted hover:text-runa-text"
+                onclick={() => { store.clipboardText = ""; store.resultText = ""; store.setDiff([]); }}
+              >
+                Effacer
+              </button>
+            </div>
           {/if}
         </div>
+        <textarea
+          id="source"
+          class="mb-3 min-h-[120px] flex-none resize-y rounded-lg border border-runa-border bg-runa-panel p-3 text-sm leading-relaxed text-runa-text outline-none focus:border-runa-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-runa-accent"
+          bind:value={store.clipboardText}
+          placeholder="Saisissez ou collez un texte…"
+        ></textarea>
       {/if}
-      <label
-        class="mb-1 text-xs uppercase tracking-wider text-runa-muted"
-        for="source">Source</label
-      >
-      <textarea
-        id="source"
-        class="mb-3 min-h-[120px] flex-none resize-y rounded-lg border border-runa-border bg-runa-panel p-3 text-sm leading-relaxed text-runa-text outline-none focus:border-runa-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-runa-accent"
-        bind:value={store.clipboardText}
-        placeholder="Saisissez ou collez un texte…"
-      ></textarea>
+
+      <ResultPanel
+        showSource={store.windowMode === "popup"}
+        sourceText={store.clipboardText}
+        resultText={store.resultText}
+        streaming={store.streaming}
+        diff={store.diff}
+      />
+
+      {#if store.errorMessage}
+        <p class="mt-2 text-xs text-runa-danger">{store.errorMessage}</p>
+      {/if}
+
+      <ActionBar
+        mode={store.windowMode}
+        canReplace={store.canReplace}
+        streaming={store.streaming}
+        replacing={store.replacing}
+        oncopy={() => void onCopy()}
+        onreplace={() => void onEnter()}
+        ondismiss={() => void onEscape()}
+        oncancel={() => void onCancel()}
+      />
     {/if}
-
-    <ResultPanel
-      showSource={store.windowMode === "popup"}
-      sourceText={store.clipboardText}
-      resultText={store.resultText}
-      streaming={store.streaming}
-      diff={store.diff}
-    />
-
-    {#if store.errorMessage}
-      <p class="mt-2 text-xs text-runa-danger">{store.errorMessage}</p>
-    {/if}
-
-    <ActionBar
-      mode={store.windowMode}
-      canReplace={store.canReplace}
-      streaming={store.streaming}
-      oncopy={() => void onCopy()}
-      onreplace={() => void onEnter()}
-      ondismiss={() => void onEscape()}
-      oncancel={() => void onCancel()}
-    />
   </div>
 </main>

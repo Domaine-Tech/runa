@@ -30,4 +30,14 @@
   >
     Traduction
   </button>
+  <button
+    type="button"
+    class="rounded-md px-2.5 py-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-runa-accent {active ===
+    'history'
+      ? 'bg-runa-accent text-runa-accent-fg'
+      : 'text-runa-muted hover:text-runa-text'}"
+    onclick={() => onchange("history")}
+  >
+    Historique
+  </button>
 </div>

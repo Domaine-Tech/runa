@@ -1,7 +1,15 @@
-import type { DiffSpan, Language, Tone, WritingContext } from "./bindings";
-import type { InferenceEvent, TriggerEvent } from "./events";
+import type {
+  CustomTone,
+  DiffSpan,
+  HistoryEntry,
+  InferenceEvent,
+  Language,
+  Tone,
+  TriggerEvent,
+  WritingContext,
+} from "./bindings";
 
-export type TabId = "correct" | "translate";
+export type TabId = "correct" | "translate" | "history";
 export type WindowMode = "popup" | "main";
 
 class RunaStore {
@@ -9,24 +17,34 @@ class RunaStore {
   resultText = $state("");
   streaming = $state(false);
   activeTab = $state<TabId>("correct");
-  tone = $state<Tone>("fluid");
+  tone = $state<Tone>("faithful");
   context = $state<WritingContext>("note");
   targetLang = $state<Language>("auto");
+  customTones = $state<CustomTone[]>([]);
+  activeCustomToneId = $state<string | null>(null);
+  historyEntries = $state<HistoryEntry[]>([]);
+  historyEnabled = $state(false);
+  gpuLayers = $state(-1);
+  inlineReplaceMode = $state(false);
   errorMessage = $state<string | null>(null);
   diff = $state<DiffSpan[]>([]);
   /** Filtre les événements inference de cette webview. */
   activeGenerationId = $state<number | null>(null);
   canReplace = $state(false);
   windowMode = $state<WindowMode>("popup");
+  replacing = $state(false);
+  toastMessage = $state<string | null>(null);
 
   onTrigger(event: TriggerEvent) {
     this.clipboardText = event.clipboard_text;
     this.resultText = event.clipboard_text;
     this.streaming = false;
+    this.replacing = false;
     this.errorMessage = null;
+    this.toastMessage = null;
     this.diff = [];
     this.activeGenerationId = null;
-    this.canReplace = event.origin.platform === "windows";
+    this.canReplace = event.origin.platform !== "unknown";
   }
 
   beginGeneration(id: number) {

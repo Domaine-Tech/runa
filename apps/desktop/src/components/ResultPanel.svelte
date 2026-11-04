@@ -15,6 +15,14 @@
 
   let { showSource, sourceText, resultText, streaming, diff }: Props = $props();
 
+  let sectionEl = $state<HTMLElement | null>(null);
+
+  $effect(() => {
+    if (streaming && resultText && sectionEl) {
+      sectionEl.scrollTop = sectionEl.scrollHeight;
+    }
+  });
+
   let displaySpans: DisplaySpan[] = $derived.by(() => {
     const spans: DisplaySpan[] = [];
     let i = 0;
@@ -57,9 +65,11 @@
   });
 
   let showDiff = $derived(!streaming && diff.length > 0);
+  let isWaitingFirstToken = $derived(streaming && !resultText.trim());
 </script>
 
 <section
+  bind:this={sectionEl}
   class="min-h-0 flex-1 overflow-auto rounded-lg border border-runa-border bg-runa-panel p-3 text-sm leading-relaxed text-runa-text"
 >
   {#if showSource}
@@ -68,10 +78,30 @@
       {sourceText || "Aucun texte"}
     </p>
   {/if}
-  <p class="mb-2 text-xs uppercase tracking-wider text-runa-muted">
-    Résultat{streaming ? "…" : ""}
-  </p>
-  {#if showDiff}
+  <div class="mb-2 flex items-center justify-between">
+    <p class="text-xs uppercase tracking-wider text-runa-muted">
+      Résultat{streaming ? "…" : ""}
+    </p>
+    {#if streaming}
+      <span class="inline-flex items-center gap-1.5 text-[11px] text-runa-muted">
+        <span class="relative flex h-1.5 w-1.5">
+          <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-runa-accent opacity-75"></span>
+          <span class="relative inline-flex h-1.5 w-1.5 rounded-full bg-runa-accent"></span>
+        </span>
+        {isWaitingFirstToken ? "Génération…" : "En cours…"}
+      </span>
+    {/if}
+  </div>
+
+  {#if isWaitingFirstToken}
+    <div class="space-y-3 py-1" role="status" aria-label="Génération en cours">
+      <div class="space-y-2" aria-hidden="true">
+        <div class="h-3.5 w-11/12 animate-pulse rounded bg-runa-chip"></div>
+        <div class="h-3.5 w-full animate-pulse rounded bg-runa-chip/80"></div>
+        <div class="h-3.5 w-3/4 animate-pulse rounded bg-runa-chip/60"></div>
+      </div>
+    </div>
+  {:else if showDiff}
     <p class="mb-3 whitespace-pre-wrap">
       {#each displaySpans as span, i (i)}
         {#if span.kind === "equal"}
@@ -85,6 +115,11 @@
         {/if}
       {/each}
     </p>
+  {:else if streaming}
+    <p class="whitespace-pre-wrap">{resultText}<span
+      class="inline-block h-3.5 w-1.5 ml-0.5 rounded-sm bg-runa-accent animate-pulse align-middle"
+      aria-hidden="true"
+    ></span></p>
   {:else}
     <p class="whitespace-pre-wrap">{resultText || "—"}</p>
   {/if}

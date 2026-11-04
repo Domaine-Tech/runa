@@ -4,6 +4,10 @@
  * Les composants n’utilisent que les utilitaires Tailwind `runa-*`.
  */
 
+body {
+  font-family: var(--runa-font-family, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif);
+}
+
 :root,
 [data-appearance="dark"] {
   --runa-bg: 18 18 24;

@@ -9,21 +9,25 @@ use std::time::Instant;
 use ai_engine::create_ai_engine;
 use parking_lot::RwLock as SyncRwLock;
 use platform_engine::{create_platform_stack, create_trigger_engine};
-use shared_types::{AppConfig, InferenceEvent, ModelDownloadEvent, ScreenPoint, TriggerEvent};
+use shared_types::{
+    AppConfig, HistoryEntry, HistoryMode, InferenceEvent, ModelDownloadEvent, ScreenPoint,
+    TriggerEvent, WindowToken,
+};
 use shared_utils::{init_tracing, load_config};
 use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, WebviewWindow, WindowEvent,
     image::Image,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, WebviewWindow, WindowEvent,
 };
-use tauri_specta::{collect_commands, Builder as SpectaBuilder};
+use tauri_specta::{Builder as SpectaBuilder, collect_commands};
 use tracing::{error, info, warn};
 
 use crate::commands::{
-    apply_autostart, apply_replacement, cancel_inference, copy_text, correct, dismiss,
-    download_model, get_config, has_replace_origin, set_launch_at_login, set_ui_theme, translate,
-    word_diff_cmd,
+    apply_autostart, apply_replacement, cancel_inference, clear_history, copy_text, correct,
+    delete_custom_tone, dismiss, download_model, get_config, get_history, has_replace_origin,
+    save_custom_tone, save_history_entry, set_ai_gpu_layers, set_history_config,
+    set_inline_replace_mode, set_launch_at_login, set_ui_theme, translate, word_diff_cmd,
 };
 use crate::model_download::ModelDownloadHub;
 use crate::state::AppState;
@@ -43,25 +47,41 @@ pub fn run() {
         AppConfig::default()
     });
 
-    let specta = SpectaBuilder::<tauri::Wry>::new().commands(collect_commands![
-        correct,
-        translate,
-        apply_replacement,
-        copy_text,
-        dismiss,
-        cancel_inference,
-        get_config,
-        set_ui_theme,
-        set_launch_at_login,
-        word_diff_cmd,
-        has_replace_origin,
-        download_model,
-    ]);
+    let specta = SpectaBuilder::<tauri::Wry>::new()
+        .commands(collect_commands![
+            correct,
+            translate,
+            apply_replacement,
+            copy_text,
+            dismiss,
+            cancel_inference,
+            get_config,
+            set_ui_theme,
+            set_launch_at_login,
+            word_diff_cmd,
+            has_replace_origin,
+            download_model,
+            set_ai_gpu_layers,
+            set_inline_replace_mode,
+            save_custom_tone,
+            delete_custom_tone,
+            get_history,
+            clear_history,
+            save_history_entry,
+            set_history_config,
+        ])
+        .typ::<TriggerEvent>()
+        .typ::<InferenceEvent>()
+        .typ::<ModelDownloadEvent>()
+        .typ::<WindowToken>()
+        .typ::<ScreenPoint>()
+        .typ::<HistoryEntry>()
+        .typ::<HistoryMode>();
 
     #[cfg(debug_assertions)]
     {
-        let bindings_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../src/lib/bindings.ts");
+        let bindings_path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src/lib/bindings.ts");
         let tmp_path = bindings_path.with_extension("ts.tmp");
         match specta.export(
             Typescript::default()
@@ -149,7 +169,10 @@ pub fn run() {
             );
 
             if let Err(err) = tauri::async_runtime::block_on(trigger_for_setup.start()) {
-                error!(?err, "trigger engine non démarré — tray actif sans Ctrl+C+C");
+                error!(
+                    ?err,
+                    "trigger engine non démarré — tray actif sans Ctrl+C+C"
+                );
             }
 
             if let Err(err) = apply_autostart(app.handle(), launch_at_login) {
@@ -187,12 +210,11 @@ pub fn run() {
     match builder.build(tauri::generate_context!()) {
         Ok(app) => {
             app.run(|app_handle, event| {
-                if let RunEvent::Exit = event {
-                    if let Some(state) = app_handle.try_state::<AppState>() {
-                        if let Err(err) = tauri::async_runtime::block_on(state.trigger.stop()) {
-                            warn!(?err, "arrêt trigger engine échoué");
-                        }
-                    }
+                if let RunEvent::Exit = event
+                    && let Some(state) = app_handle.try_state::<AppState>()
+                    && let Err(err) = tauri::async_runtime::block_on(state.trigger.stop())
+                {
+                    warn!(?err, "arrêt trigger engine échoué");
                 }
             });
         }
@@ -229,26 +251,36 @@ fn spawn_event_bridges(
                     if let Some(state) = app_trigger.try_state::<AppState>() {
                         state.mark_popup_shown();
                     }
-                    if let Some(window) = app_trigger.get_webview_window("popup") {
-                        if is_preview {
-                            // Show uniquement sur la preview (budget < 50 ms).
-                            if let Err(err) = window.show() {
-                                warn!(?err, "show popup échoué");
-                            }
-                            let show_ms = bridge_at.elapsed().as_millis() as u64;
-                            info!(show_ms, "bridge: popup show() preview");
-                            position_popup_near_caret(&window, event.caret.as_ref());
-                            if let Err(err) = window.set_focus() {
-                                warn!(?err, "set_focus popup échoué");
-                            }
-                            let _ = window.set_always_on_top(true);
-                        } else if event.caret.is_some() {
-                            // Hydraté : repositionner si caret dispo (capturé hors chemin show).
-                            position_popup_near_caret(&window, event.caret.as_ref());
-                        }
+
+                    let inline_mode = if let Some(state) = app_trigger.try_state::<AppState>() {
+                        state.config.read().await.trigger.inline_replace_mode
                     } else {
-                        warn!("fenêtre popup introuvable au TriggerEvent");
+                        false
+                    };
+
+                    if !inline_mode {
+                        if let Some(window) = app_trigger.get_webview_window("popup") {
+                            if is_preview {
+                                // Show uniquement sur la preview (budget < 50 ms).
+                                if let Err(err) = window.show() {
+                                    warn!(?err, "show popup échoué");
+                                }
+                                let show_ms = bridge_at.elapsed().as_millis() as u64;
+                                info!(show_ms, "bridge: popup show() preview");
+                                position_popup_near_caret(&window, event.caret.as_ref());
+                                if let Err(err) = window.set_focus() {
+                                    warn!(?err, "set_focus popup échoué");
+                                }
+                                let _ = window.set_always_on_top(true);
+                            } else if event.caret.is_some() {
+                                // Hydraté : repositionner si caret dispo (capturé hors chemin show).
+                                position_popup_near_caret(&window, event.caret.as_ref());
+                            }
+                        } else {
+                            warn!("fenêtre popup introuvable au TriggerEvent");
+                        }
                     }
+
                     if let Err(err) = app_trigger.emit(EVENT_TRIGGER, &event) {
                         warn!(?err, "emit trigger_fired échoué");
                     }
@@ -280,15 +312,15 @@ fn spawn_event_bridges(
         loop {
             match downloads.recv().await {
                 Ok(event) => {
-                    if let ModelDownloadEvent::Done { ref path } = event {
-                        if let Some(state) = app_dl.try_state::<AppState>() {
-                            {
-                                let mut ai = state.ai_config.write();
-                                ai.model_path = path.clone();
-                            }
-                            if let Err(err) = state.persist_ai_from_mirror().await {
-                                warn!(?err, "persistance model_path échouée");
-                            }
+                    if let ModelDownloadEvent::Done { ref path } = event
+                        && let Some(state) = app_dl.try_state::<AppState>()
+                    {
+                        {
+                            let mut ai = state.ai_config.write();
+                            ai.model_path = path.clone();
+                        }
+                        if let Err(err) = state.persist_ai_from_mirror().await {
+                            warn!(?err, "persistance model_path échouée");
                         }
                     }
                     let _ = app_dl.emit(EVENT_MODEL_DOWNLOAD, event);
@@ -353,8 +385,13 @@ fn show_main_window(app: &AppHandle) {
 fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let quit = MenuItem::with_id(app, "quit", "Quitter", true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "Afficher", true, None::<&str>)?;
-    let check_update =
-        MenuItem::with_id(app, "check_update", "Vérifier les mises à jour", true, None::<&str>)?;
+    let check_update = MenuItem::with_id(
+        app,
+        "check_update",
+        "Vérifier les mises à jour",
+        true,
+        None::<&str>,
+    )?;
     let menu = Menu::with_items(app, &[&show, &check_update, &quit])?;
 
     let icon = Image::from_bytes(include_bytes!("../icons/icon.png"))?;

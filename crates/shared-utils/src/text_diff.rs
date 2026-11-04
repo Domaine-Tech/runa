@@ -1,5 +1,5 @@
-use similar::{ChangeTag, TextDiff};
 use shared_types::{DiffKind, DiffSpan};
+use similar::{ChangeTag, TextDiff};
 
 /// Diff mot-à-mot pour l'affichage de correction.
 pub fn word_diff(before: &str, after: &str) -> Vec<DiffSpan> {

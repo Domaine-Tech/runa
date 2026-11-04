@@ -1,8 +1,12 @@
 use shared_types::{
-    AccentPreset, ApplyReplacementRequest, AppConfig, CorrectRequest, DiffSpan, Language, RunaError,
-    ThemeMode, Tone, TranslateRequest, UiConfig, UiDensity, WindowToken, WritingContext,
+    AccentPreset, AppConfig, ApplyReplacementRequest, CorrectRequest, CustomTone, DiffSpan,
+    HistoryConfig, HistoryEntry, Language, RunaError, ThemeMode, Tone, TranslateRequest, UiConfig,
+    UiDensity, WritingContext,
 };
-use shared_utils::{detect_language, resolve_translate_target, save_config, word_diff};
+use shared_utils::{
+    clear_history_store, detect_language, load_history, record_history_entry,
+    resolve_translate_target, save_config, word_diff,
+};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tracing::{debug, info};
 
@@ -21,6 +25,7 @@ pub async fn correct(
     text: String,
     tone: Tone,
     context: WritingContext,
+    custom_tone_id: Option<String>,
 ) -> Result<u64, RunaError> {
     let generation_id = state.next_generation();
     state
@@ -29,6 +34,7 @@ pub async fn correct(
             text,
             tone,
             context,
+            custom_tone_id,
             generation_id,
         })
         .await?;
@@ -74,7 +80,14 @@ pub async fn apply_replacement(
     state.stack.clipboard.write_text(&text).await?;
     debug!(len = text.len(), "clipboard préparé pour remplacement");
 
-    // 2. Masquer la popup d'abord : avec WebView2 / alwaysOnTop, SetForegroundWindow
+    // 2. Minimiser la fenêtre principale si ouverte pour rendre le focus à l'app cible
+    if let Some(main_window) = app.get_webview_window("main")
+        && main_window.is_visible().unwrap_or(false)
+    {
+        let _ = main_window.minimize();
+    }
+
+    // 3. Masquer la popup d'abord : avec WebView2 / alwaysOnTop, SetForegroundWindow
     //    échoue tant que la popup a le FG. Hide → Windows réactive souvent l'origine.
     if let Some(window) = app.get_webview_window("popup") {
         let _ = window.set_always_on_top(false);
@@ -83,17 +96,21 @@ pub async fn apply_replacement(
         })?;
     }
 
-    // Laisser l'OS réactiver la fenêtre précédente.
-    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    // Laisser l'OS traiter la dissimulation de la fenêtre Runa.
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
 
-    // 3. Forcer le focus sur l'origine si besoin (best-effort : on paste quand même).
+    // 4. Forcer le focus sur l'origine si besoin (avec polling actif dans restore_hwnd).
     if let Err(err) = state.stack.focus.restore(&origin).await {
-        info!(?err, "restore focus best-effort échoué — tentative paste quand même");
-    } else {
-        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        info!(
+            ?err,
+            "restore focus best-effort échoué — tentative paste quand même"
+        );
     }
 
-    // 4. Injecter Ctrl+V.
+    // Petit délai de stabilisation pour que la boucle de message de l'app traite WM_SETFOCUS
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+    // 5. Injecter Ctrl+V (avec attente de relâchement Entrée et cadence).
     match state.stack.injector.paste_clipboard().await {
         Ok(()) => Ok(()),
         Err(RunaError::InjectionFallback { message }) => {
@@ -180,12 +197,16 @@ pub async fn set_ui_theme(
     theme_mode: ThemeMode,
     accent: AccentPreset,
     density: UiDensity,
+    custom_accent_hex: Option<String>,
+    font_family: Option<String>,
 ) -> Result<UiConfig, RunaError> {
     let ui = {
         let mut config = state.config.write().await;
         config.ui.theme_mode = theme_mode;
         config.ui.accent = accent;
         config.ui.density = density;
+        config.ui.custom_accent_hex = custom_accent_hex;
+        config.ui.font_family = font_family;
         save_config(&config)?;
         config.ui.clone()
     };
@@ -198,6 +219,109 @@ pub async fn set_ui_theme(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn set_ai_gpu_layers(
+    state: State<'_, AppState>,
+    n_gpu_layers: i32,
+) -> Result<i32, RunaError> {
+    {
+        let mut config = state.config.write().await;
+        config.ai.n_gpu_layers = n_gpu_layers;
+        save_config(&config)?;
+    }
+    Ok(n_gpu_layers)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_inline_replace_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<bool, RunaError> {
+    {
+        let mut config = state.config.write().await;
+        config.trigger.inline_replace_mode = enabled;
+        save_config(&config)?;
+    }
+    let _ = app.emit("inline_replace_mode_changed", enabled);
+    Ok(enabled)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_custom_tone(
+    state: State<'_, AppState>,
+    tone: CustomTone,
+) -> Result<Vec<CustomTone>, RunaError> {
+    let tones = {
+        let mut config = state.config.write().await;
+        config.ai.custom_tones.retain(|t| t.id != tone.id);
+        config.ai.custom_tones.push(tone);
+        save_config(&config)?;
+        config.ai.custom_tones.clone()
+    };
+    Ok(tones)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_custom_tone(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<CustomTone>, RunaError> {
+    let tones = {
+        let mut config = state.config.write().await;
+        config.ai.custom_tones.retain(|t| t.id != id);
+        save_config(&config)?;
+        config.ai.custom_tones.clone()
+    };
+    Ok(tones)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_history() -> Result<Vec<HistoryEntry>, RunaError> {
+    load_history()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_history() -> Result<(), RunaError> {
+    clear_history_store()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_history_entry(
+    state: State<'_, AppState>,
+    entry: HistoryEntry,
+) -> Result<(), RunaError> {
+    let (enabled, max_entries) = {
+        let config = state.config.read().await;
+        (config.history.enabled, config.history.max_entries)
+    };
+    if enabled {
+        record_history_entry(entry, max_entries)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_history_config(
+    state: State<'_, AppState>,
+    history: HistoryConfig,
+) -> Result<HistoryConfig, RunaError> {
+    {
+        let mut config = state.config.write().await;
+        config.history = history.clone();
+        save_config(&config)?;
+    }
+    Ok(history)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn word_diff_cmd(before: String, after: String) -> Result<Vec<DiffSpan>, RunaError> {
     Ok(word_diff(&before, &after))
 }
@@ -206,5 +330,5 @@ pub async fn word_diff_cmd(before: String, after: String) -> Result<Vec<DiffSpan
 #[specta::specta]
 pub async fn has_replace_origin(state: State<'_, AppState>) -> Result<bool, RunaError> {
     let origin = state.last_origin.read().await.clone();
-    Ok(matches!(origin, WindowToken::Windows { .. }))
+    Ok(state.stack.focus.is_valid(&origin).await)
 }
