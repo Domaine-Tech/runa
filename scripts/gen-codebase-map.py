@@ -29,7 +29,7 @@ def list_entries(rel_dir: str, suffixes: tuple[str, ...]) -> str:
         return "-"
     items: list[str] = []
     for p in sorted(d.iterdir(), key=lambda x: x.name.lower()):
-        if p.name.startswith(".") and p.name != ".agents":
+        if (p.name.startswith(".") and p.name != ".agents") or p.name == "STATE.md":
             continue
         if p.is_dir():
             items.append(f"`{p.name}/`")

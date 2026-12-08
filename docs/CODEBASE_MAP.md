@@ -14,7 +14,7 @@
 | `apps/desktop/src/` | UI Svelte 5 (runes) + Tailwind (`runa.*` tokens) + `lib/bindings.ts` | `app.css`, `App.svelte`, `components/`, `lib/`, `main.ts`, `theme/`, `vite-env.d.ts` |
 | `scripts/` | Dev watch (`dev.ps1`, `dev.sh`), checks silencieux (`ai-check.*`), release (`prepare_version.py`), map | `ai-check.ps1`, `ai-check.sh`, `dev.ps1`, `dev.sh`, `gen-codebase-map.py`, `prepare_version.py` |
 | `docs/` | Architecture, OS, IA, standards, commandes, ADR (`docs/adr/`), produit (`docs/product/`) | `adr/`, `ai/`, `AI_ENGINE.md`, `ARCHITECTURE.md`, `CODEBASE_MAP.md`, `CODING_STANDARDS.md`, `COMMANDS.md`, `OS_COMPATIBILITY.md`, `product/`, `SECURITY_SIGNING.md` |
-| `.agents/` | Harnais Antigravity : `rules/` (5), `agents/` (7), `skills/` (4), `STATE.md` (local) | `agents/`, `rules/`, `skills/`, `STATE.example.md`, `STATE.md` |
+| `.agents/` | Harnais Antigravity : `rules/` (5), `agents/` (7), `skills/` (4), `STATE.md` (local) | `agents/`, `rules/`, `skills/`, `STATE.example.md` |
 
 ## Points d'entrée & Composants UI
 
