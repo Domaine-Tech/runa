@@ -5,6 +5,32 @@ Les versions suivent [ROADMAP.md](./ROADMAP.md).
 
 ## [Unreleased]
 
+## [1.0.5] — 2026-12-08
+
+### Added
+- Nouveau ton natif **Amical** (`Tone::Friendly`) complétant les 5 tons (`Fidèle`, `Fluide`, `Formel`, `Amical`, `Concis`) et nouveau contexte **Général** par défaut (`WritingContext::General`) dans `ToneBar.svelte` (`BL-018`, `ADR-0003`)
+- Infobulles descriptives sur les tons et contextes dans `ToneBar.svelte`, avec désactivation visuelle du contexte en mode `Fidèle`
+- Auto-updater non-bloquant (`UpdaterHub`) : bannière dédiée (`UpdateBanner.svelte`) avec notes de version, barre de progression temps réel, pastille dans l'en-tête, vérifications/installations depuis Paramètres et arrêt propre du `TriggerEngine` avant redémarrage
+- Diagnostic et réglage du déclencheur `Ctrl+C+C` dans Paramètres → **Système** (backend OS actif, cadence double-tap `300`/`400`/`550 ms` persistée à chaud)
+- Feedback UX : toasts discrets de copie, état d'hydratation presse-papiers dans la popup, encarts d'erreur fermables, raccourci `Ctrl+C` copie résultat et `Échap` annule l'inférence avant fermeture
+
+### Changed
+- Refonte du système de prompts (`prompts.rs`, `llama.rs`, `worker.rs`) : encapsulation `<texte>...</texte>`, règles anti-inversion de négation / non-interaction / phonétique renforcées, séparation propre des tons personnalisés, contexte ignoré en mode `Fidèle` (partage de cache LRU/KV), libellé `"Mémo"` côté prompt pour `Note`, `temperature_correct` à `0.15` (bornée par ton) et ajout de `LlamaSampler::min_p(0.05, 1)`
+- Fiabilisation multi-OS du remplacement de texte sélectionné (`apply_replacement`, `WindowFocus::is_foreground`, garde anti-collage aveugle) :
+  - **Windows** : détection d'élévation UIPI (`TokenElevation`), scancodes matériels (`MapVirtualKeyW`), injection `SendInput` cadencée en 4 temps, restauration de focus en 2 passes préservant `WS_EX_TOPMOST` et jusqu'à 10 retries clipboard
+  - **Linux X11** : identifiant de fenêtre exact (`WindowToken::Linux.window_id`), confirmation active de focus, résolution dynamique des keycodes (`GetKeyboardMapping`) et `Ctrl+Shift+V` automatique sur terminaux (`WM_CLASS`)
+  - **Linux Wayland** : injection `ashpd` `RemoteDesktop` avec cache de session + `restore_token`, fallback `wtype` (wlroots) et repli presse-papiers
+  - **macOS** : implémentation `pbpaste`/`pbcopy`, capture/restauration `frontmost` et collage `Cmd+V` via `System Events`
+- Refonte du menu Paramètres (`AppearanceMenu.svelte`) en 3 onglets compacts (`Apparence`, `IA`, `Système`)
+- Séparation et durcissement de la détection `Ctrl+C+C` par OS (`ADR-0002`) : Raw Input clavier `WM_INPUT` + corrélation `GetClipboardSequenceNumber` sous Windows ; séparation source d'impulsions vs I/O et filtrage anti-faux-positifs (Wayland `data-control`, `X11` pur sans gestionnaires clipboard, `evdev` avec modificateurs complets et repli CLI `wl-paste`/`wl-copy`/`xclip`)
+- Garde-fous `SequenceDetector` (`min_interval_ms`, refroidissement `cooldown_ms = 500 ms`) et champ explicite `TriggerEvent.is_preview`
+- Mise à jour des dépendances Rust (`Tauri 2.13`, `llama-cpp-2 0.1.161`, `zip 9.9`, correctifs `RUSTSEC`) et frontend (`Svelte 5.60`, `@tauri-apps 2.13`, `Vite 6.4`), avec nettoyage de `.cargo/audit.toml` (`0` vulnérabilité)
+
+### Fixed
+- Suppression des méta-notes parasites (`*(Note : ...)*`, `Remarque : ...`, `---`) et des balises `<texte>` éventuelles en sortie LLM via `trim_model_output` (`strip_trailing_meta_notes`, `strip_texte_tags`) tout en préservant les vrais textes commençant par `Note :`
+- Correction de la couleur d'accent libre (`--runa-accent` en triplet RGB avec contraste automatique) et de l'application CSS de la police sélectionnée (`--runa-font-family`)
+- Correction de la condition morte `Authenticode Sign Preparation` dans `.github/workflows/release.yml` et ajout explicite de `windows.installMode: "passive"` dans `tauri.conf.json`
+
 ## [1.0.4] — 2026-11-04
 
 ### Added
