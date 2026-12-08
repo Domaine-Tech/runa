@@ -72,6 +72,22 @@ function attachSystemListener(
   mediaQuery.addEventListener("change", mediaListener);
 }
 
+function hexToRgbTriplet(hex: string): { rgb: string; fg: string } | null {
+  const clean = hex.trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return null;
+  }
+  const r = Number.parseInt(clean.slice(0, 2), 16);
+  const g = Number.parseInt(clean.slice(2, 4), 16);
+  const b = Number.parseInt(clean.slice(4, 6), 16);
+  // Luminance relative WCAG pour contraster --runa-accent-fg.
+  const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  return {
+    rgb: `${r} ${g} ${b}`,
+    fg: luminance > 0.6 ? "9 9 11" : "255 255 255",
+  };
+}
+
 function applyThemeAttributes(
   mode: ThemeMode,
   accent: AccentPreset,
@@ -84,15 +100,16 @@ function applyThemeAttributes(
   root.dataset.accent = accent;
   root.dataset.density = density;
 
-  if (accent === "custom" && customAccentHex) {
-    root.style.setProperty("--runa-accent", customAccentHex);
-    root.style.setProperty("--runa-accent-hover", customAccentHex);
-    root.style.setProperty("--runa-accent-subtle", `${customAccentHex}25`);
-    root.style.setProperty("--runa-accent-fg", "#ffffff");
+  const parsedAccent =
+    accent === "custom" && customAccentHex
+      ? hexToRgbTriplet(customAccentHex)
+      : null;
+
+  if (parsedAccent) {
+    root.style.setProperty("--runa-accent", parsedAccent.rgb);
+    root.style.setProperty("--runa-accent-fg", parsedAccent.fg);
   } else {
     root.style.removeProperty("--runa-accent");
-    root.style.removeProperty("--runa-accent-hover");
-    root.style.removeProperty("--runa-accent-subtle");
     root.style.removeProperty("--runa-accent-fg");
   }
 
@@ -173,11 +190,28 @@ export const TONE_LABELS: Record<Tone, string> = {
   faithful: "Fidèle",
   fluid: "Fluide",
   formal: "Formel",
+  friendly: "Amical",
   concise: "Concis",
 };
 
+export const TONE_DESCRIPTIONS: Record<Tone, string> = {
+  faithful: "Correction stricte (orthographe, grammaire, accords) sans reformuler",
+  fluid: "Reformulation naturelle et agréable à lire en gardant le sens",
+  formal: "Registre professionnel et soigné (vouvoiement si applicable)",
+  friendly: "Ton chaleureux, bienveillant et naturel sans rien inventer",
+  concise: "Supprime le superflu et les répétitions sans dénaturer le sens",
+};
+
 export const CONTEXT_LABELS: Record<WritingContext, string> = {
+  general: "Général",
   mail: "Mail",
   chat: "Chat",
   note: "Note",
+};
+
+export const CONTEXT_DESCRIPTIONS: Record<WritingContext, string> = {
+  general: "Contexte neutre sans contrainte de canal",
+  mail: "Phrases complètes et structurées pour un e-mail",
+  chat: "Court et direct pour messagerie instantanée",
+  note: "Mémo synthétique, listes à puces conservées",
 };

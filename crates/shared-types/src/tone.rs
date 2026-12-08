@@ -7,18 +7,20 @@ use specta::Type;
 pub enum Tone {
     #[default]
     Faithful,
-    Formal,
-    Concise,
     Fluid,
+    Formal,
+    Friendly,
+    Concise,
 }
 
 impl Tone {
     pub const fn as_prompt_label(self) -> &'static str {
         match self {
             Self::Faithful => "Fidèle",
-            Self::Formal => "Formel",
-            Self::Concise => "Concis",
             Self::Fluid => "Fluide",
+            Self::Formal => "Formel",
+            Self::Friendly => "Amical",
+            Self::Concise => "Concis",
         }
     }
 }

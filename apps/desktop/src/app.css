@@ -14,11 +14,13 @@ body,
   background: rgb(var(--runa-bg));
   color: rgb(var(--runa-text));
   overflow: hidden;
-  font-family:
+  font-family: var(
+    --runa-font-family,
     ui-sans-serif,
     system-ui,
     -apple-system,
     "Segoe UI",
     Roboto,
-    sans-serif;
+    sans-serif
+  );
 }

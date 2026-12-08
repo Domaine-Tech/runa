@@ -1,0 +1,14 @@
+# ADR-0002 — Durcissement déclencheur Ctrl+C+C par OS, Auto-Updater non-bloquant & UX
+
+- **Date / Statut** : 2026-12-08 · Accepted
+- **Contexte** :
+  1. La détection du double `Ctrl+C` reposait sur les seules notifications presse-papiers (`WM_CLIPBOARDUPDATE` sur Windows, `XFixes` / `data-control` sur Linux), provoquant des déclenchements intempestifs sans double frappe clavier (gestionnaires de presse-papiers, apps écrivant plusieurs formats, `Win+V`, XWayland, `evdev` sans filtrage de modificateurs) et des lectures au démarrage/après collage interne.
+  2. Le système de mise à jour (`updater.rs`) bloquait l'ouverture par dialogue modal au démarrage, appelait `blocking_show()` dans des tâches Tokio async, n'exposait aucune progression ni statut UI, et ne stoppait pas `TriggerEngine` avant `app.restart()`.
+  3. L'UI présentait un popover Paramètres trop long, des options d'accent libre / police CSS non effectives, et une popup sans distinction claire entre preview et hydratation.
+- **Décision** :
+  1. **Stratégie Windows dédiée** : Raw Input clavier (`RegisterRawInputDevices` + `RIDEV_INPUTSINK` + `WM_INPUT` sur `HWND_MESSAGE`) filtré strictement sur `VK_C` (transition up→down, `Ctrl` sans `Shift`/`Alt`/`Win`, non injecté `hDevice != 0`, hors fenêtre Runa), corrélé à `GetClipboardSequenceNumber()` et `IsClipboardFormatAvailable(CF_UNICODETEXT | CF_TEXT)`. Fallback `WM_CLIPBOARDUPDATE` durci si Raw Input indisponible.
+  2. **Stratégie Linux dédiée** : Séparation stricte **source d'impulsions** vs **I/O presse-papiers** (`ext-data-control` / `wlr-data-control` durci avec suivi `ObjectId` et filtre MIME texte, `evdev` opt-in physique filtré + I/O natif ou repli CLI `wl-paste`/`wl-copy`/`xclip`, `XFixes` uniquement sur X11 pur avec `SET_SELECTION_OWNER` + anti-gestionnaires de presse-papiers, portail `GlobalShortcuts` sous GNOME Wayland sans XFixes XWayland bruité).
+  3. **Garde-fous `SequenceDetector`** : anti-rebond `min_interval_ms` et refroidissement post-déclenchement `cooldown_ms` (`SequenceOutcome::Ignored`), plus `TriggerEvent.is_preview` explicite.
+  4. **Auto-Updater non-bloquant** : `UpdaterHub` avec verrou de concurrence (`BusyGuard`), délai boot 5 s, timeout réseau 15 s, événements `update_status` avec progression %, arrêt propre de `TriggerEngine` avant `app.restart()`, bannière UI (`UpdateBanner.svelte`) + section Paramètres.
+  5. **Refonte UX** : Paramètres en 3 onglets (`Apparence`, `IA`, `Système`), toasts discrets, état d'hydratation popup, et correctifs thème (`--runa-accent` RGB + `--runa-font-family`).
+- **Conséquences** : Élimination des faux déclenchements `Ctrl+C+C` sur Windows et Linux tout en conservant la réactivité `< 50 ms`, zéro keylogger (inspection `VK_C`/`KEY_C` uniquement, zéro persistance), mises à jour fluides et transparentes, et interface plus lisible.

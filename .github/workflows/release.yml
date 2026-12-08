@@ -131,15 +131,19 @@ jobs:
           find . -name "*.cdx.json" -exec cp {} sbom-artifacts/ \;
 
       - name: Authenticode Sign Preparation (BL-015)
-        if: runner.os == 'Windows' && env.AUTHENTICODE_PFX != ''
+        if: runner.os == 'Windows'
         env:
           AUTHENTICODE_PFX: ${{ secrets.AUTHENTICODE_PFX }}
           AUTHENTICODE_PASSWORD: ${{ secrets.AUTHENTICODE_PASSWORD }}
         shell: pwsh
         run: |
-          $pfxPath = "$env:TEMP\cert.pfx"
-          [System.IO.File]::WriteAllBytes($pfxPath, [System.Convert]::FromBase64String($env:AUTHENTICODE_PFX))
-          echo "AUTHENTICODE_READY=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if (-not [string]::IsNullOrWhiteSpace($env:AUTHENTICODE_PFX)) {
+            $pfxPath = "$env:TEMP\cert.pfx"
+            [System.IO.File]::WriteAllBytes($pfxPath, [System.Convert]::FromBase64String($env:AUTHENTICODE_PFX))
+            echo "AUTHENTICODE_READY=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } else {
+            Write-Host "AUTHENTICODE_PFX absent — signature Authenticode ignorée (minisign actif)."
+          }
 
       - name: Build + upload release artefacts
         uses: tauri-apps/tauri-action@v0

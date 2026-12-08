@@ -2,18 +2,18 @@
 
 use crate::linux_select::SessionKind;
 
-/// `DISPLAY` → X11/XWayland ; sinon `WAYLAND_DISPLAY` → Wayland pur.
+/// `WAYLAND_DISPLAY` → Wayland (même si `DISPLAY` XWayland est présent) ; sinon `DISPLAY` → X11 pur.
 pub fn detect_session() -> SessionKind {
-    if std::env::var_os("DISPLAY").is_some() {
-        SessionKind::X11OrXWayland
-    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         SessionKind::Wayland
+    } else if std::env::var_os("DISPLAY").is_some() {
+        SessionKind::X11Pure
     } else {
         SessionKind::Unknown
     }
 }
 
-/// Injection XTest uniquement hors session Wayland (S3 : Wayland → repli clipboard).
+/// Injection XTest uniquement hors session Wayland (S3 : Wayland → repli clipboard / portail).
 pub fn can_xtest_inject() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_some()
 }

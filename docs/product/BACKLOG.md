@@ -1,5 +1,7 @@
 # Backlog — Runa
 
+> **TL;DR** : File d'attente `BL-XXX` pour toute idée hors sprint courant (modèle `Proposed` → `Ready` → `Scheduled` → `Done`), afin d'éviter le scope creep dans `SPRINTS.md`.
+
 File d’attente des **features / améliorations** non planifiées dans le sprint courant.  
 Permet d’ajouter librement des idées **sans polluer** [SPRINTS.md](./SPRINTS.md).
 
@@ -198,8 +200,28 @@ Permet d’ajouter librement des idées **sans polluer** [SPRINTS.md](./SPRINTS.
 - **Implémentation :** Ajout du workflow GitHub Actions CodeQL `.github/workflows/codeql.yml` pour le scan de sécurité statique automatique et intégration de la génération du SBOM CycloneDX dans `release.yml`.
 - **Liens :** `.github/workflows/codeql.yml`, `.github/workflows/release.yml`, `audit.toml`
 
+### BL-017 — Moteur IA v2 : catalogue FR milieu de gamme, inférence turbo & UI/UX
+- **Statut :** Done
+- **Priorité :** P1
+- **Effort :** L
+- **Version cible suggérée :** 1.1
+- **Problème :** Le modèle initial (`Qwen2.5-3B Q4_K_M`) sur CPU sans cache KV ni spéculation était lent et peu précis sur le français (fautes phonétiques, homophones). De plus, `n_gpu_layers` et `custom_tones` ne mettaient pas à jour le miroir `ai_config` en direct.
+- **Proposition :** Catalogue multi-profils SHA-256 (`Ministral 3 3B Q5_K_M` par défaut, `Qwen3 4B`, `Ministral 3 8B`), session `LlamaContext` persistante + réutilisation préfixe KV (LCP) + Prompt Lookup Decoding + cache LRU + few-shot FR + détection auto `llama-vulkan` avec repli CPU + typographie FR + diff interactif clic-pour-annuler + métriques temps réel.
+- **Implémentation :** ADR `0001-ai-engine-v2-catalog-turbo-inference.md`, `crates/shared-types`, `crates/shared-utils/{hash,model,text_trim}.rs`, `crates/ai-engine/src/{cache,llama,prompts,speculative_lookup,worker}.rs`, `examples/bench_fr.rs`, commandes IPC Tauri + sync `ai_config`, et refonte UI `ResultPanel.svelte` / `AppearanceMenu.svelte` / `App.svelte`.
+- **Liens :** `docs/adr/0001-ai-engine-v2-catalog-turbo-inference.md`, `docs/AI_ENGINE.md`
+
+### BL-018 — Prompts v2 : 5 tons équilibrés, contexte Général & anti-méta-notes
+- **Statut :** Done
+- **Priorité :** P1
+- **Effort :** M
+- **Version cible suggérée :** 1.1
+- **Problème :** Les anciens prompts mélangeaient le mot-piège `"contexte Note"` (induisant des `*(Note : ...)*`), ne protégeaient pas l'entrée utilisateur entre balises, manquaient d'un ton `Amical` et d'un contexte neutre `Général` par défaut.
+- **Proposition :** Ajouter `Tone::Friendly` (5 tons : Fidèle, Fluide, Formel, Amical, Concis), `WritingContext::General` par défaut (contexte ignoré en `Fidèle`, `Note` étiqueté `"Mémo"` côté prompt), encapsulation `<texte>...</texte>`, température bornée par ton + `min_p(0.05)`, et nettoyage `strip_trailing_meta_notes` / `strip_texte_tags`.
+- **Implémentation :** ADR `0003-prompts-v2-tones-context-framing.md`, `crates/shared-types/{tone,writing_context,config}.rs`, `crates/shared-utils/src/text_trim.rs`, `crates/ai-engine/src/{prompts,worker,llama}.rs`, `examples/bench_fr.rs`, et UI `ToneBar.svelte` / `theme.ts` / `store.svelte.ts`.
+- **Liens :** `docs/adr/0003-prompts-v2-tones-context-framing.md`, `docs/AI_ENGINE.md`
+
 ---
 
 ## Prochaine ID libre
 
-`BL-017`
+`BL-019`

@@ -1,5 +1,7 @@
 # Sprints — Runa
 
+> **TL;DR** : Cadence produit par sprint (S0–S6) : S0–S2.1, S4 et S5 GA (`1.0.0`+) livrés, S3 Linux en clôture (`Doing`), S6 macOS différé (`Todo`). Tout hors-scope va dans `BACKLOG.md`.
+
 Cadence suggérée : **1 à 2 semaines** par sprint. Un sprint = une version mineure ou un jalon vers la version suivante.
 
 Mettre à jour le statut (`Todo` / `Doing` / `Done`) à chaque fin de sprint. Les items non tenus retournent au [BACKLOG](./BACKLOG.md) ou au sprint suivant.

@@ -2,8 +2,13 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::history::HistoryConfig;
+use crate::model_download::ModelProfileId;
 
 fn default_launch_at_login() -> bool {
+    true
+}
+
+fn default_true() -> bool {
     true
 }
 
@@ -67,6 +72,37 @@ pub struct AiConfig {
     /// Tons personnalisés définis par l'utilisateur (BL-006).
     #[serde(default)]
     pub custom_tones: Vec<CustomTone>,
+    /// Profil de modèle actif (BL-017).
+    #[serde(default)]
+    pub model_profile: ModelProfileId,
+    /// Espaces fines insécables françaises avant ? ! ; : en correction (BL-017).
+    #[serde(default)]
+    pub french_typography: bool,
+    /// Spéculation n-gram (Prompt Lookup Decoding) en correction fidèle (BL-017).
+    #[serde(default = "default_true")]
+    pub prompt_lookup_speculation: bool,
+    /// Relance automatique au changement d'option (BL-017).
+    #[serde(default = "default_true")]
+    pub auto_rerun_on_option_change: bool,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            model_path: String::new(),
+            n_ctx: 2048,
+            n_gpu_layers: -1,
+            keep_alive_ms: None,
+            max_tokens: 1024,
+            temperature_correct: 0.15,
+            temperature_translate: 0.2,
+            custom_tones: Vec::new(),
+            model_profile: ModelProfileId::Fast,
+            french_typography: false,
+            prompt_lookup_speculation: true,
+            auto_rerun_on_option_change: true,
+        }
+    }
 }
 
 /// Mode d'apparence (clair / sombre / système).
@@ -141,16 +177,7 @@ impl Default for AppConfig {
                 linux_portal_shortcut: default_linux_portal_shortcut(),
                 inline_replace_mode: false,
             },
-            ai: AiConfig {
-                model_path: String::new(),
-                n_ctx: 2048,
-                n_gpu_layers: -1,
-                keep_alive_ms: None,
-                max_tokens: 512,
-                temperature_correct: 0.3,
-                temperature_translate: 0.2,
-                custom_tones: Vec::new(),
-            },
+            ai: AiConfig::default(),
             ui: UiConfig::default(),
             launch_at_login: true,
             history: HistoryConfig::default(),

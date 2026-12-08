@@ -1,5 +1,7 @@
 # Signature de Code & Notarisation — Runa (BL-015)
 
+> **TL;DR** : Signatures minisign pour l'updater Tauri (`TAURI_SIGNING_PRIVATE_KEY` en GitHub Secrets) et prérequis de signature Authenticode Windows / notarisation Apple Developer pour supprimer les alertes SmartScreen / Gatekeeper.
+
 Ce document décrit la configuration et la gestion des certificats de signature de code (Windows Authenticode et Apple Developer) pour la publication des binaires Runa.
 
 ---

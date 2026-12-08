@@ -23,9 +23,20 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use crate::clipboard::ClipboardImpulse;
 
-const COALESCE_MS: u64 = 40;
-const SUPPRESS_WRITE_MS: u64 = 100;
+const COALESCE_MS: u64 = 85;
+const SUPPRESS_WRITE_MS: u64 = 350;
 const PROP_NAME: &str = "RUNA_CLIPBOARD";
+const IGNORED_CLIPBOARD_MANAGERS: &[&str] = &[
+    "klipper",
+    "copyq",
+    "gpaste",
+    "parcellite",
+    "clipit",
+    "diodon",
+    "xfce4-clipman",
+    "qlipper",
+    "greenclip",
+];
 
 pub enum ClipCmd {
     Read(Sender<Result<String, RunaError>>),
@@ -42,6 +53,7 @@ struct Atoms {
     targets: Atom,
     property: Atom,
     incr: Atom,
+    net_wm_pid: Atom,
 }
 
 fn intern(conn: &RustConnection, name: &str) -> Result<Atom, RunaError> {
@@ -75,6 +87,7 @@ fn now_epoch_ms() -> u64 {
 pub fn spawn_watcher(
     impulse_tx: mpsc::Sender<ClipboardImpulse>,
     suppress_until_ms: Arc<AtomicU64>,
+    emit_impulses: bool,
 ) -> Result<(Sender<ClipCmd>, std::thread::JoinHandle<()>), RunaError> {
     let (cmd_tx, cmd_rx) = std_mpsc::channel::<ClipCmd>();
     let (ready_tx, ready_rx) = std_mpsc::channel::<Result<(), RunaError>>();
@@ -82,7 +95,9 @@ pub fn spawn_watcher(
     let join = std::thread::Builder::new()
         .name("lin-clipboard".into())
         .spawn(move || {
-            if let Err(err) = thread_main(impulse_tx, suppress_until_ms, cmd_rx, &ready_tx) {
+            if let Err(err) =
+                thread_main(emit_impulses, impulse_tx, suppress_until_ms, cmd_rx, &ready_tx)
+            {
                 let _ = ready_tx.send(Err(err));
             }
         })
@@ -100,6 +115,7 @@ pub fn spawn_watcher(
 }
 
 fn thread_main(
+    emit_impulses: bool,
     impulse_tx: mpsc::Sender<ClipboardImpulse>,
     suppress_until_ms: Arc<AtomicU64>,
     cmd_rx: Receiver<ClipCmd>,
@@ -131,34 +147,37 @@ fn thread_main(
         targets: intern(&conn, "TARGETS")?,
         property: intern(&conn, PROP_NAME)?,
         incr: intern(&conn, "INCR")?,
+        net_wm_pid: intern(&conn, "_NET_WM_PID")?,
     };
 
-    xfixes::query_version(&conn, 5, 0)
-        .map_err(x_err)?
-        .reply()
+    if emit_impulses {
+        xfixes::query_version(&conn, 5, 0)
+            .map_err(x_err)?
+            .reply()
+            .map_err(x_err)?;
+        conn.xfixes_select_selection_input(
+            win,
+            atoms.clipboard,
+            xfixes::SelectionEventMask::SET_SELECTION_OWNER,
+        )
         .map_err(x_err)?;
-    conn.xfixes_select_selection_input(
-        win,
-        atoms.clipboard,
-        xfixes::SelectionEventMask::SET_SELECTION_OWNER
-            | xfixes::SelectionEventMask::SELECTION_WINDOW_DESTROY
-            | xfixes::SelectionEventMask::SELECTION_CLIENT_CLOSE,
-    )
-    .map_err(x_err)?;
-    conn.flush().map_err(x_err)?;
+        conn.flush().map_err(x_err)?;
+    }
 
     let _ = ready_tx.send(Ok(()));
 
     let mut has_emitted = false;
     let mut last_at = Instant::now();
     let mut owned_text: Option<Vec<u8>> = None;
+    let self_pid = std::process::id();
 
     loop {
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 ClipCmd::Stop => return Ok(()),
                 ClipCmd::Read(reply) => {
-                    let result = read_clipboard(&conn, win, &atoms);
+                    let result =
+                        read_clipboard(&conn, win, &atoms, owned_text.as_deref());
                     let _ = reply.send(result);
                 }
                 ClipCmd::Write { text, reply } => {
@@ -175,7 +194,17 @@ fn thread_main(
         }
 
         match conn.poll_for_event().map_err(x_err)? {
-            Some(Event::XfixesSelectionNotify(_)) => {
+            Some(Event::XfixesSelectionNotify(ev)) if emit_impulses => {
+                if ev.subtype != xfixes::SelectionEvent::SET_SELECTION_OWNER
+                    || ev.owner == 0
+                    || ev.owner == win
+                {
+                    continue;
+                }
+                if is_ignored_owner(&conn, ev.owner, atoms.net_wm_pid, self_pid) {
+                    debug!(owner = ev.owner, "XFixes selection ignorée (Runa ou clipboard manager)");
+                    continue;
+                }
                 let epoch = now_epoch_ms();
                 if epoch < suppress_until_ms.load(Ordering::SeqCst) {
                     debug!("XFixes selection supprimée (écriture interne)");
@@ -184,10 +213,7 @@ fn thread_main(
                     if should_emit_impulse(has_emitted, last_at, now, COALESCE_MS) {
                         has_emitted = true;
                         last_at = now;
-                        let impulse = ClipboardImpulse {
-                            sequence_hint: None,
-                            immediate: false,
-                        };
+                        let impulse = ClipboardImpulse::clipboard(None);
                         if let Err(err) = impulse_tx.try_send(impulse) {
                             debug!(?err, "impulsion XFixes non envoyée");
                         } else {
@@ -212,6 +238,31 @@ fn thread_main(
             }
         }
     }
+}
+
+fn is_ignored_owner(
+    conn: &RustConnection,
+    owner: Window,
+    net_wm_pid: Atom,
+    self_pid: u32,
+) -> bool {
+    if let Ok(Some(pid)) = window_pid(conn, owner, net_wm_pid)
+        && pid == self_pid
+    {
+        return true;
+    }
+    if let Ok(cookie) = conn.get_property(false, owner, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 128)
+        && let Ok(reply) = cookie.reply()
+    {
+        let class_str = String::from_utf8_lossy(&reply.value).to_ascii_lowercase();
+        if IGNORED_CLIPBOARD_MANAGERS
+            .iter()
+            .any(|mgr| class_str.contains(mgr))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn handle_selection_request(
@@ -260,7 +311,12 @@ fn handle_selection_request(
     Ok(())
 }
 
-fn read_clipboard(conn: &RustConnection, win: Window, atoms: &Atoms) -> Result<String, RunaError> {
+fn read_clipboard(
+    conn: &RustConnection,
+    win: Window,
+    atoms: &Atoms,
+    owned_text: Option<&[u8]>,
+) -> Result<String, RunaError> {
     conn.delete_property(win, atoms.property).map_err(x_err)?;
     conn.convert_selection(
         win,
@@ -285,6 +341,11 @@ fn read_clipboard(conn: &RustConnection, win: Window, atoms: &Atoms) -> Result<S
             }
             Some(Event::SelectionNotify(_)) => {
                 return Ok(String::new());
+            }
+            Some(Event::SelectionRequest(ev)) => {
+                if let Some(data) = owned_text {
+                    handle_selection_request(conn, atoms, &ev, data)?;
+                }
             }
             Some(_) | None => std::thread::sleep(Duration::from_millis(5)),
         }
@@ -340,58 +401,156 @@ pub fn cmd_write(cmd_tx: &Sender<ClipCmd>, text: String) -> Result<(), RunaError
         })?
 }
 
-/// Capture la fenêtre active via `_NET_ACTIVE_WINDOW` → PID.
-pub fn capture_foreground_pid() -> Result<WindowToken, RunaError> {
+/// Capture la fenêtre active via `_NET_ACTIVE_WINDOW` → PID + Window ID.
+pub fn capture_foreground_window() -> Result<WindowToken, RunaError> {
     let (conn, screen_num) = RustConnection::connect(None).map_err(focus_err)?;
     let root = conn.setup().roots[screen_num].root;
-    let net_active = intern(&conn, "_NET_ACTIVE_WINDOW").map_err(|e| focus_err(e))?;
-    let net_pid = intern(&conn, "_NET_WM_PID").map_err(|e| focus_err(e))?;
+    let net_active = intern(&conn, "_NET_ACTIVE_WINDOW").map_err(focus_err)?;
+    let net_pid = intern(&conn, "_NET_WM_PID").map_err(focus_err)?;
 
+    let Some(active) = active_window_id(&conn, root, net_active)? else {
+        return Ok(WindowToken::Unknown);
+    };
+
+    let pid = window_pid(&conn, active, net_pid)?.unwrap_or(0);
+    if pid != 0 && pid == std::process::id() {
+        return Ok(WindowToken::Unknown);
+    }
+    Ok(WindowToken::Linux {
+        pid,
+        window_id: Some(active),
+    })
+}
+
+fn active_window_id(
+    conn: &RustConnection,
+    root: Window,
+    net_active: Atom,
+) -> Result<Option<Window>, RunaError> {
     let reply = conn
         .get_property(false, root, net_active, AtomEnum::WINDOW, 0, 1)
         .map_err(focus_err)?
         .reply()
         .map_err(focus_err)?;
-
-    let Some(active) = reply.value32().and_then(|mut i| i.next()) else {
-        return Ok(WindowToken::Unknown);
-    };
-    if active == 0 {
-        return Ok(WindowToken::Unknown);
-    }
-
-    let pid_reply = conn
-        .get_property(false, active, net_pid, AtomEnum::CARDINAL, 0, 1)
-        .map_err(focus_err)?
-        .reply()
-        .map_err(focus_err)?;
-
-    let pid = pid_reply.value32().and_then(|mut i| i.next()).unwrap_or(0);
-    Ok(WindowToken::Linux { pid })
+    Ok(reply.value32().and_then(|mut i| i.next()).filter(|&w| w != 0))
 }
 
-/// Restaure le focus via message client `_NET_ACTIVE_WINDOW`.
-///
-/// Cherche la fenêtre par PID dans `_NET_CLIENT_LIST`, puis
-/// `_NET_CLIENT_LIST_STACKING` (WM qui reparentent hors enfants directs de root).
+fn window_exists_in_client_list(
+    conn: &RustConnection,
+    root: Window,
+    target: Window,
+) -> Result<bool, RunaError> {
+    for atom_name in ["_NET_CLIENT_LIST", "_NET_CLIENT_LIST_STACKING"] {
+        let atom = intern(conn, atom_name).map_err(focus_err)?;
+        let Ok(cookie) = conn.get_property(false, root, atom, AtomEnum::WINDOW, 0, 1024) else {
+            continue;
+        };
+        let Ok(reply) = cookie.reply() else {
+            continue;
+        };
+        if let Some(mut windows) = reply.value32()
+            && windows.any(|w| w == target)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn resolve_target_window(
+    conn: &RustConnection,
+    root: Window,
+    net_pid: Atom,
+    token: &WindowToken,
+) -> Result<Option<Window>, RunaError> {
+    let WindowToken::Linux { pid, window_id } = token else {
+        return Ok(None);
+    };
+    if let Some(wid) = window_id
+        && *wid != 0
+        && window_exists_in_client_list(conn, root, *wid)?
+    {
+        return Ok(Some(*wid));
+    }
+    if *pid != 0 {
+        return find_window_by_pid(conn, root, net_pid, *pid);
+    }
+    Ok(None)
+}
+
+pub fn is_window_valid(token: &WindowToken) -> bool {
+    let WindowToken::Linux { pid, window_id } = token else {
+        return false;
+    };
+    if window_id.is_none() && *pid == 0 {
+        return false;
+    }
+    let Ok((conn, screen_num)) = RustConnection::connect(None) else {
+        return false;
+    };
+    let root = conn.setup().roots[screen_num].root;
+    let Ok(net_pid) = intern(&conn, "_NET_WM_PID") else {
+        return false;
+    };
+    resolve_target_window(&conn, root, net_pid, token)
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+pub fn is_window_foreground(token: &WindowToken) -> bool {
+    let WindowToken::Linux { pid, window_id } = token else {
+        return false;
+    };
+    let Ok((conn, screen_num)) = RustConnection::connect(None) else {
+        return false;
+    };
+    let root = conn.setup().roots[screen_num].root;
+    let Ok(net_active) = intern(&conn, "_NET_ACTIVE_WINDOW") else {
+        return false;
+    };
+    let Ok(Some(active)) = active_window_id(&conn, root, net_active) else {
+        return false;
+    };
+    if let Some(wid) = window_id
+        && *wid != 0
+    {
+        return active == *wid;
+    }
+    if *pid != 0
+        && let Ok(net_pid) = intern(&conn, "_NET_WM_PID")
+        && let Ok(Some(active_pid)) = window_pid(&conn, active, net_pid)
+    {
+        return active_pid == *pid;
+    }
+    false
+}
+
+/// Restaure le focus via message client `_NET_ACTIVE_WINDOW` avec confirmation active.
 pub fn restore_focus(token: &WindowToken) -> Result<(), RunaError> {
-    let WindowToken::Linux { pid } = token else {
+    let WindowToken::Linux { pid, window_id } = token else {
         return Ok(());
     };
-    if *pid == 0 {
+    if *pid == 0 && window_id.is_none() {
         return Ok(());
     }
     let (conn, screen_num) = RustConnection::connect(None).map_err(focus_err)?;
     let root = conn.setup().roots[screen_num].root;
-    let net_pid = intern(&conn, "_NET_WM_PID").map_err(|e| focus_err(e))?;
-    let net_active = intern(&conn, "_NET_ACTIVE_WINDOW").map_err(|e| focus_err(e))?;
+    let net_pid = intern(&conn, "_NET_WM_PID").map_err(focus_err)?;
+    let net_active = intern(&conn, "_NET_ACTIVE_WINDOW").map_err(focus_err)?;
 
-    let win =
-        find_window_by_pid(&conn, root, net_pid, *pid)?.ok_or_else(|| RunaError::WindowFocus {
-            message: format!("fenêtre pid={pid} introuvable"),
-        })?;
+    let win = resolve_target_window(&conn, root, net_pid, token)?.ok_or_else(|| {
+        RunaError::WindowFocus {
+            message: format!("fenêtre cible introuvable (pid={pid})"),
+        }
+    })?;
 
-    let data = [1u32, x11rb::CURRENT_TIME, 0, 0, 0];
+    if active_window_id(&conn, root, net_active)? == Some(win) {
+        return Ok(());
+    }
+
+    // Source indication = 2 (pager/application).
+    let data = [2u32, x11rb::CURRENT_TIME, 0, 0, 0];
     let event = ClientMessageEvent {
         response_type: CLIENT_MESSAGE_EVENT,
         format: 32,
@@ -408,7 +567,17 @@ pub fn restore_focus(token: &WindowToken) -> Result<(), RunaError> {
     )
     .map_err(focus_err)?;
     conn.flush().map_err(focus_err)?;
-    Ok(())
+
+    for _ in 0..14 {
+        if active_window_id(&conn, root, net_active)? == Some(win) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    Err(RunaError::WindowFocus {
+        message: "focus X11 cible non confirmé".into(),
+    })
 }
 
 fn find_window_by_pid(
@@ -418,7 +587,7 @@ fn find_window_by_pid(
     pid: u32,
 ) -> Result<Option<Window>, RunaError> {
     for atom_name in ["_NET_CLIENT_LIST", "_NET_CLIENT_LIST_STACKING"] {
-        let atom = intern(conn, atom_name).map_err(|e| focus_err(e))?;
+        let atom = intern(conn, atom_name).map_err(focus_err)?;
         let Ok(cookie) = conn.get_property(false, root, atom, AtomEnum::WINDOW, 0, 1024) else {
             continue;
         };
@@ -445,29 +614,132 @@ fn window_pid(conn: &RustConnection, win: Window, net_pid: Atom) -> Result<Optio
     Ok(reply.value32().and_then(|mut i| i.next()))
 }
 
-/// Simule Ctrl+V via XTest (session X11 pure).
-pub fn paste_ctrl_v() -> Result<(), RunaError> {
-    let (conn, _) = RustConnection::connect(None).map_err(|e| RunaError::InjectionFallback {
-        message: format!("X11 connect: {e}"),
-    })?;
+fn is_keycode_pressed(keys: &[u8; 32], keycode: u8) -> bool {
+    let byte = usize::from(keycode / 8);
+    let bit = keycode % 8;
+    keys.get(byte).is_some_and(|b| (b & (1 << bit)) != 0)
+}
 
-    // Keycodes X11 courants (layout QWERTY/AZERTY : Control_L=37, V=55).
-    const KEY_CONTROL_L: u8 = 37;
-    const KEY_V: u8 = 55;
-
-    for (type_, detail) in [
-        (KEY_PRESS_EVENT, KEY_CONTROL_L),
-        (KEY_PRESS_EVENT, KEY_V),
-        (KEY_RELEASE_EVENT, KEY_V),
-        (KEY_RELEASE_EVENT, KEY_CONTROL_L),
-    ] {
-        conn.xtest_fake_input(type_, detail, x11rb::CURRENT_TIME, x11rb::NONE, 0, 0, 0)
-            .map_err(|e| RunaError::InjectionFallback {
-                message: format!("XTest: {e}"),
-            })?;
+fn wait_x11_keys_released(conn: &RustConnection, keycodes: &[u8]) {
+    let deadline = Instant::now() + Duration::from_millis(180);
+    while Instant::now() < deadline {
+        let Ok(cookie) = conn.query_keymap() else {
+            return;
+        };
+        let Ok(reply) = cookie.reply() else {
+            return;
+        };
+        if keycodes
+            .iter()
+            .all(|&kc| !is_keycode_pressed(&reply.keys, kc))
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn active_window_is_terminal(conn: &RustConnection, root: Window) -> bool {
+    let Ok(net_active) = intern(conn, "_NET_ACTIVE_WINDOW") else {
+        return false;
+    };
+    let Ok(Some(active)) = active_window_id(conn, root, net_active) else {
+        return false;
+    };
+    let Ok(cookie) = conn.get_property(false, active, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 128)
+    else {
+        return false;
+    };
+    let Ok(reply) = cookie.reply() else {
+        return false;
+    };
+    let class_str = String::from_utf8_lossy(&reply.value);
+    crate::linux_select::is_linux_terminal_wm_class(&class_str)
+}
+
+fn resolve_x11_paste_keycodes(conn: &RustConnection) -> (u8, u8, u8, u8) {
+    let setup = conn.setup();
+    let min_kc = setup.min_keycode;
+    let max_kc = setup.max_keycode;
+    let count = max_kc.saturating_sub(min_kc).saturating_add(1);
+    if let Ok(cookie) = conn.get_keyboard_mapping(min_kc, count)
+        && let Ok(reply) = cookie.reply()
+    {
+        let ctrl = crate::linux_select::find_keycode_for_keysyms(
+            min_kc,
+            reply.keysyms_per_keycode,
+            &reply.keysyms,
+            &[0xffe3],
+        )
+        .unwrap_or(37);
+        let shift = crate::linux_select::find_keycode_for_keysyms(
+            min_kc,
+            reply.keysyms_per_keycode,
+            &reply.keysyms,
+            &[0xffe1],
+        )
+        .unwrap_or(50);
+        let v_kc = crate::linux_select::find_keycode_for_keysyms(
+            min_kc,
+            reply.keysyms_per_keycode,
+            &reply.keysyms,
+            &[0x0076, 0x0056],
+        )
+        .unwrap_or(55);
+        let ret_kc = crate::linux_select::find_keycode_for_keysyms(
+            min_kc,
+            reply.keysyms_per_keycode,
+            &reply.keysyms,
+            &[0xff0d],
+        )
+        .unwrap_or(36);
+        return (ctrl, shift, v_kc, ret_kc);
+    }
+    (37, 50, 55, 36)
+}
+
+fn send_xtest_key(conn: &RustConnection, event_type: u8, keycode: u8) -> Result<(), RunaError> {
+    conn.xtest_fake_input(event_type, keycode, x11rb::CURRENT_TIME, x11rb::NONE, 0, 0, 0)
+        .map_err(|e| RunaError::InjectionFallback {
+            message: format!("XTest: {e}"),
+        })?;
     conn.flush().map_err(|e| RunaError::InjectionFallback {
         message: format!("XTest flush: {e}"),
     })?;
+    Ok(())
+}
+
+/// Simule Ctrl+V (ou Ctrl+Shift+V dans un terminal) via XTest avec keycodes résolus dynamiquement.
+pub fn paste_ctrl_v() -> Result<(), RunaError> {
+    let (conn, screen_num) = RustConnection::connect(None).map_err(|e| RunaError::InjectionFallback {
+        message: format!("X11 connect: {e}"),
+    })?;
+    let root = conn.setup().roots[screen_num].root;
+
+    let (ctrl_kc, shift_kc, v_kc, ret_kc) = resolve_x11_paste_keycodes(&conn);
+    wait_x11_keys_released(&conn, &[ret_kc, ctrl_kc, shift_kc]);
+
+    let is_terminal = active_window_is_terminal(&conn, root);
+
+    send_xtest_key(&conn, KEY_PRESS_EVENT, ctrl_kc)?;
+    std::thread::sleep(Duration::from_millis(12));
+
+    if is_terminal {
+        send_xtest_key(&conn, KEY_PRESS_EVENT, shift_kc)?;
+        std::thread::sleep(Duration::from_millis(12));
+    }
+
+    send_xtest_key(&conn, KEY_PRESS_EVENT, v_kc)?;
+    std::thread::sleep(Duration::from_millis(12));
+
+    send_xtest_key(&conn, KEY_RELEASE_EVENT, v_kc)?;
+    std::thread::sleep(Duration::from_millis(12));
+
+    if is_terminal {
+        send_xtest_key(&conn, KEY_RELEASE_EVENT, shift_kc)?;
+        std::thread::sleep(Duration::from_millis(12));
+    }
+
+    send_xtest_key(&conn, KEY_RELEASE_EVENT, ctrl_kc)?;
     Ok(())
 }

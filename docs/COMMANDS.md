@@ -1,5 +1,7 @@
 # Commandes développeur — Runa
 
+> **TL;DR** : Dev watch (`.\scripts\dev.ps1` / `./scripts/dev.sh`), checks silencieux (`.\scripts\ai-check.ps1` / `./scripts/ai-check.sh`), checks frontend (`npm run check:ai`), release SemVer (`prepare_version.py`) et Svelte CLI (`@sveltejs/mcp`).
+
 Guide des commandes utiles pour développer, vérifier et lancer l’application.
 
 ## Prérequis
@@ -281,16 +283,33 @@ Budget cold `show()` preview **&lt; 50 ms**. Mesure : dans les logs au niveau `i
 - [ ] Secrets updater configurés ; pas de `.gguf` / `.key` dans le commit
 - [ ] Push `main` → CI verte → Release auto (ou `workflow_dispatch` secours)
 
-## Svelte AI (MCP)
+## Commandes IA silencieuses & Harnais
 
-Installé dans le dépôt (stdio local via `@sveltejs/mcp`) :
+Vérifications compactes (`OK (0 errors)` en cas de succès, ou uniquement les lignes d'erreur) :
 
-| Fichier | Rôle |
-| --- | --- |
-| [`.cursor/mcp.json`](../.cursor/mcp.json) | Serveur MCP `svelte` |
-| [`.cursor/rules/svelte-mcp-tools.mdc`](../.cursor/rules/svelte-mcp-tools.mdc) | Règle always-on |
-| [`.cursor/skills/`](../.cursor/skills/) | Skills `svelte-code-writer` + `svelte-core-bestpractices` |
-| [`.cursor/agents/svelte-file-editor.md`](../.cursor/agents/svelte-file-editor.md) | Agent dédié fichiers `.svelte` |
+```powershell
+# Windows (PowerShell)
+.\scripts\ai-check.ps1           # check-harness + cargo check/test + svelte-check:ai
+.\scripts\ai-check.ps1 -Fast     # saute cargo test
+.\scripts\ai-check.ps1 -Clippy   # ajoute cargo clippy --workspace --locked
+```
+
+```bash
+# Linux / macOS / Git Bash
+./scripts/ai-check.sh [--fast] [--clippy] [--no-frontend]
+bash .agents/skills/harness-audit/scripts/audit-tokens.sh --strict
+python scripts/gen-codebase-map.py --check
+```
+
+Hook `pre-commit` local (secrets + limite `AGENTS.md` < 90 lignes) :
+
+```bash
+git config core.hooksPath .githooks
+```
+
+## Svelte AI (CLI à la demande)
+
+Outils [`@sveltejs/mcp`](https://svelte.dev/docs/ai/overview) chargés à la demande via les skills [`.agents/skills/svelte-code-writer/`](../.agents/skills/svelte-code-writer/SKILL.md) et [`.agents/skills/svelte-core-bestpractices/`](../.agents/skills/svelte-core-bestpractices/SKILL.md) (sans serveur MCP permanent) et l'agent [`.agents/agents/ui-ux.md`](../.agents/agents/ui-ux.md).
 
 Smoke test CLI :
 
@@ -298,8 +317,6 @@ Smoke test CLI :
 npx -y @sveltejs/mcp list-sections
 npx -y @sveltejs/mcp svelte-autofixer ./apps/desktop/src/components/ToneBar.svelte --svelte-version 5.17.0
 ```
-
-Après clone : recharger Cursor (ou **View → Open MCP Settings**) et activer le serveur `svelte` si demandé. Optionnel marketplace : `/add-plugin svelte` ([doc](https://svelte.dev/docs/ai/cursor-plugin)).
 
 ## Documentation liée
 

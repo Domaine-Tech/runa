@@ -10,11 +10,12 @@ use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, GA_ROOT, GUITHREADINFO, GetAncestor,
-    GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST,
-    IsIconic, IsWindow, SPI_GETFOREGROUNDLOCKTIMEOUT, SPI_SETFOREGROUNDLOCKTIMEOUT,
-    SPIF_SENDCHANGE, SW_RESTORE, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
-    SetWindowPos, ShowWindow, SystemParametersInfoW,
+    ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, GA_ROOT, GUITHREADINFO, GWL_EXSTYLE,
+    GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow,
+    SPI_GETFOREGROUNDLOCKTIMEOUT, SPI_SETFOREGROUNDLOCKTIMEOUT, SPIF_SENDCHANGE, SW_RESTORE,
+    SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    WS_EX_TOPMOST,
 };
 
 use crate::focus::WindowFocus;
@@ -86,6 +87,32 @@ impl WindowFocus for WindowsFocus {
         let h = HWND(*hwnd as *mut std::ffi::c_void);
         unsafe { IsWindow(Some(h)).as_bool() }
     }
+
+    async fn is_foreground(&self, token: &WindowToken) -> bool {
+        let WindowToken::Windows { hwnd } = token else {
+            return false;
+        };
+        let target = root_window(HWND(*hwnd as *mut std::ffi::c_void));
+        unsafe { IsWindow(Some(target)).as_bool() && is_root_foreground(target) }
+    }
+}
+
+fn root_window(hwnd: HWND) -> HWND {
+    if hwnd.is_invalid() || hwnd.0.is_null() {
+        return hwnd;
+    }
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    if root.is_invalid() || root.0.is_null() {
+        hwnd
+    } else {
+        root
+    }
+}
+
+fn is_root_foreground(target_hwnd: HWND) -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+    let fg_root = root_window(fg);
+    !fg_root.is_invalid() && fg_root.0 == target_hwnd.0
 }
 
 fn restore_hwnd(hwnd_raw: u64) -> Result<(), RunaError> {
@@ -97,38 +124,19 @@ fn restore_hwnd(hwnd_raw: u64) -> Result<(), RunaError> {
             });
         }
 
-        let root = GetAncestor(hwnd, GA_ROOT);
-        let target_hwnd = if root.is_invalid() || root.0.is_null() {
-            hwnd
-        } else {
-            root
-        };
+        let target_hwnd = root_window(hwnd);
 
-        // 1. Si la fenêtre cible est DÉJÀ au premier plan, ne rien perturber !
-        let fg = GetForegroundWindow();
-        let fg_root = if fg.is_invalid() || fg.0.is_null() {
-            fg
-        } else {
-            let r = GetAncestor(fg, GA_ROOT);
-            if r.is_invalid() || r.0.is_null() {
-                fg
-            } else {
-                r
-            }
-        };
-        if !fg_root.is_invalid() && fg_root.0 == target_hwnd.0 {
+        // 1. Si la fenêtre cible est déjà au premier plan, ne rien perturber.
+        if is_root_foreground(target_hwnd) {
             debug!(hwnd = hwnd_raw, "fenêtre cible déjà au premier plan");
             return Ok(());
         }
 
-        // 2. Restaurer si minimisée
+        // 2. Restaurer uniquement si minimisée (évite d'altérer maximisation / sélection).
         if IsIconic(target_hwnd).as_bool() {
             let _ = ShowWindow(target_hwnd, SW_RESTORE);
-        } else {
-            let _ = ShowWindow(target_hwnd, SW_SHOW);
         }
 
-        // 3. Déverrouiller le focus via AllowSetForegroundWindow et ForegroundLockGuard
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         let lock_guard = ForegroundLockGuard::clear();
 
@@ -150,28 +158,50 @@ fn restore_hwnd(hwnd_raw: u64) -> Result<(), RunaError> {
             attached_target = AttachThreadInput(current_tid, target_tid, true).as_bool();
         }
 
-        // Astuce topmost : force l'activation sans toucher à Alt
-        let _ = SetWindowPos(
-            target_hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE,
-        );
-        let _ = SetWindowPos(
-            target_hwnd,
-            Some(HWND_NOTOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE,
-        );
-
+        // Passe 1 (douce) : BringWindowToTop + SetForegroundWindow sans toucher au Z-order topmost.
         let _ = BringWindowToTop(target_hwnd);
-        let ok = SetForegroundWindow(target_hwnd).as_bool();
+        let _ = SetForegroundWindow(target_hwnd);
+
+        for _ in 0..4 {
+            if is_root_foreground(target_hwnd) {
+                if attached_target {
+                    let _ = AttachThreadInput(current_tid, target_tid, false);
+                }
+                if attached_fg {
+                    let _ = AttachThreadInput(current_tid, fg_tid, false);
+                }
+                drop(lock_guard);
+                debug!(hwnd = hwnd_raw, "focus restauré (passe 1)");
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+
+        // Passe 2 (repli topmost sécurisé) : ne jamais retirer WS_EX_TOPMOST d'une fenêtre déjà épinglée.
+        let already_topmost =
+            (GetWindowLongPtrW(target_hwnd, GWL_EXSTYLE) & (WS_EX_TOPMOST.0 as isize)) != 0;
+        if !already_topmost {
+            let _ = SetWindowPos(
+                target_hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE,
+            );
+            let _ = SetWindowPos(
+                target_hwnd,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE,
+            );
+        }
+        let _ = BringWindowToTop(target_hwnd);
+        let _ = SetForegroundWindow(target_hwnd);
 
         if attached_target {
             let _ = AttachThreadInput(current_tid, target_tid, false);
@@ -182,34 +212,19 @@ fn restore_hwnd(hwnd_raw: u64) -> Result<(), RunaError> {
 
         drop(lock_guard);
 
-        // 4. Polling actif (jusqu'à 200 ms, tranches de 15 ms) pour confirmer l'activation
+        // Polling actif (jusqu'à 210 ms) pour confirmer l'activation réelle.
         for _ in 0..14 {
-            let now = GetForegroundWindow();
-            let now_root = if now.is_invalid() || now.0.is_null() {
-                now
-            } else {
-                let r = GetAncestor(now, GA_ROOT);
-                if r.is_invalid() || r.0.is_null() {
-                    now
-                } else {
-                    r
-                }
-            };
-            if !now_root.is_invalid() && now_root.0 == target_hwnd.0 {
-                debug!(hwnd = hwnd_raw, "focus restauré et confirmé");
+            if is_root_foreground(target_hwnd) {
+                debug!(hwnd = hwnd_raw, "focus restauré et confirmé (passe 2)");
                 return Ok(());
             }
             std::thread::sleep(std::time::Duration::from_millis(15));
         }
 
-        if !ok {
-            return Err(RunaError::WindowFocus {
-                message: "SetForegroundWindow échoué".into(),
-            });
-        }
+        Err(RunaError::WindowFocus {
+            message: "focus cible non confirmé".into(),
+        })
     }
-    debug!(hwnd = hwnd_raw, "focus restauré");
-    Ok(())
 }
 
 /// Remet `SPI_FOREGROUNDLOCKTIMEOUT` à 0 le temps du restore, puis restaure.

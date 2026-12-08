@@ -1,7 +1,7 @@
-//! Listener presse-papiers Windows : fenêtre message-only + `AddClipboardFormatListener`.
+//! Listener presse-papiers Windows : Raw Input Ctrl+C + `AddClipboardFormatListener` (fallback).
 #![allow(unsafe_code)]
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -10,21 +10,30 @@ use async_trait::async_trait;
 use shared_types::RunaError;
 use shared_utils::should_emit_impulse;
 use tokio::sync::mpsc;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 use windows::Win32::Foundation::GlobalFree;
 use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
-    GetClipboardSequenceNumber, OpenClipboard, RemoveClipboardFormatListener, SetClipboardData,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+    RemoveClipboardFormatListener, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+};
+use windows::Win32::UI::Input::{
+    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
+    RIDEV_INPUTSINK, RIM_TYPEKEYBOARD, RegisterRawInputDevices,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, TranslateMessage,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLIPBOARDUPDATE, WM_CREATE, WM_DESTROY, WM_NCCREATE, WM_USER,
-    WNDCLASSEXW,
+    DispatchMessageW, GWLP_USERDATA, GetForegroundWindow, GetMessageW, GetWindowLongPtrW,
+    GetWindowThreadProcessId, HWND_MESSAGE, MSG, PostMessageW, PostQuitMessage, RI_KEY_BREAK,
+    RegisterClassExW, SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_CLIPBOARDUPDATE, WM_CREATE, WM_DESTROY, WM_INPUT, WM_NCCREATE, WM_USER, WNDCLASSEXW,
 };
 use windows::core::PCWSTR;
 
@@ -34,25 +43,36 @@ use crate::clipboard::{ClipboardImpulse, ClipboardWatcher};
 const CF_TEXT: u32 = 1;
 const CF_UNICODETEXT: u32 = 13;
 
-/// Fenêtre de coalescence pour double-notif d'un même `CloseClipboard` (ms).
-const COALESCE_MS: u64 = 40;
+/// Fenêtre de coalescence fallback WM_CLIPBOARDUPDATE (ms).
+const FALLBACK_COALESCE_MS: u64 = 100;
 
 /// Durée pendant laquelle les impulsions issues d'écritures Runa sont ignorées (ms).
-const SUPPRESS_WRITE_MS: u64 = 100;
+const SUPPRESS_WRITE_MS: u64 = 350;
+
+/// Délai maximal d'attente de mise à jour du sequence number après 2e Ctrl+C (ms).
+const VERIFY_WAIT_MAX_MS: u64 = 120;
 
 /// Message custom pour arrêter la pompe proprement.
 const WM_RUNA_STOP: u32 = WM_USER + 42;
+
+const MODE_STOPPED: u8 = 0;
+const MODE_RAW_INPUT: u8 = 1;
+const MODE_CLIPBOARD_FALLBACK: u8 = 2;
 
 /// Classe fenêtre enregistrée une seule fois par process.
 static CLASS_REGISTERED: OnceLock<Result<(), u32>> = OnceLock::new();
 
 struct ListenerState {
     impulse_tx: mpsc::Sender<ClipboardImpulse>,
-    /// `true` dès qu'au moins une impulsion a été émise.
+    /// `true` dès qu'au moins une impulsion fallback a été émise.
     has_emitted: bool,
     last_at: Instant,
     /// Deadline epoch-ms : ignorer les impulsions jusqu'à cette date (écritures internes).
     suppress_until_ms: Arc<AtomicU64>,
+    /// `true` si Raw Input clavier est actif (WM_CLIPBOARDUPDATE ne déclenche plus).
+    raw_input_active: bool,
+    /// Anti auto-repeat sur VK_C.
+    c_key_down: bool,
 }
 
 /// `hwnd` stocké en `isize` pour rester `Send`/`Sync` (HWND raw n'est pas Send).
@@ -66,6 +86,7 @@ pub struct WindowsClipboard {
     runtime: Mutex<Option<ClipboardRuntime>>,
     starting: AtomicBool,
     suppress_until_ms: Arc<AtomicU64>,
+    mode: Arc<AtomicU8>,
 }
 
 impl Default for WindowsClipboard {
@@ -74,6 +95,7 @@ impl Default for WindowsClipboard {
             runtime: Mutex::new(None),
             starting: AtomicBool::new(false),
             suppress_until_ms: Arc::new(AtomicU64::new(0)),
+            mode: Arc::new(AtomicU8::new(MODE_STOPPED)),
         }
     }
 }
@@ -105,6 +127,7 @@ impl ClipboardWatcher for WindowsClipboard {
             })?;
             guard.take()
         };
+        self.mode.store(MODE_STOPPED, Ordering::SeqCst);
 
         let Some(runtime) = runtime else {
             return Ok(());
@@ -143,11 +166,43 @@ impl ClipboardWatcher for WindowsClipboard {
     async fn write_text(&self, text: &str) -> Result<(), RunaError> {
         self.arm_suppress();
         let owned = text.to_owned();
-        tokio::task::spawn_blocking(move || write_clipboard_utf16(&owned))
+        let res = tokio::task::spawn_blocking(move || write_clipboard_utf16(&owned))
             .await
             .map_err(|e| RunaError::Internal {
                 message: format!("écriture clipboard: {e}"),
-            })?
+            })?;
+        self.arm_suppress();
+        res
+    }
+
+    fn backend_label(&self) -> String {
+        match self.mode.load(Ordering::Relaxed) {
+            MODE_RAW_INPUT => "Windows Raw Input (Ctrl+C) + Presse-papiers".into(),
+            MODE_CLIPBOARD_FALLBACK => "Windows Presse-papiers filtré (fallback)".into(),
+            _ => "Inactif".into(),
+        }
+    }
+
+    fn is_self_foreground(&self) -> bool {
+        is_runa_foreground_win32()
+    }
+
+    fn min_interval_ms(&self) -> u64 {
+        if self.mode.load(Ordering::Relaxed) == MODE_RAW_INPUT {
+            45
+        } else {
+            FALLBACK_COALESCE_MS
+        }
+    }
+
+    fn cooldown_ms(&self) -> u64 {
+        500
+    }
+
+    async fn verify_clipboard_ready(&self, seq_before: Option<u64>) -> bool {
+        tokio::task::spawn_blocking(move || verify_clipboard_ready_sync(seq_before))
+            .await
+            .unwrap_or(false)
     }
 }
 
@@ -173,10 +228,11 @@ impl WindowsClipboard {
 
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<isize, RunaError>>();
         let suppress = Arc::clone(&self.suppress_until_ms);
+        let mode = Arc::clone(&self.mode);
 
         let join = std::thread::Builder::new()
             .name("win-clipboard".into())
-            .spawn(move || clipboard_thread_main(tx, ready_tx, suppress))
+            .spawn(move || clipboard_thread_main(tx, ready_tx, suppress, mode))
             .map_err(|e| RunaError::Clipboard {
                 message: format!("spawn win-clipboard: {e}"),
             })?;
@@ -210,10 +266,91 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn is_key_down(vk: VIRTUAL_KEY) -> bool {
+    let state = unsafe { GetAsyncKeyState(i32::from(vk.0)) };
+    (state as u16 & 0x8000) != 0
+}
+
+fn is_ctrl_only_down() -> bool {
+    is_key_down(VK_CONTROL)
+        && !is_key_down(VK_SHIFT)
+        && !is_key_down(VK_MENU)
+        && !is_key_down(VK_LWIN)
+        && !is_key_down(VK_RWIN)
+}
+
+fn has_text_format_win32() -> bool {
+    unsafe {
+        IsClipboardFormatAvailable(CF_UNICODETEXT).is_ok()
+            || IsClipboardFormatAvailable(CF_TEXT).is_ok()
+    }
+}
+
+fn is_runa_foreground_win32() -> bool {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() || hwnd.0.is_null() {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        pid != 0 && pid == GetCurrentProcessId()
+    }
+}
+
+fn verify_clipboard_ready_sync(seq_before: Option<u64>) -> bool {
+    if is_runa_foreground_win32() {
+        return false;
+    }
+    if let Some(before) = seq_before {
+        let deadline = Instant::now() + Duration::from_millis(VERIFY_WAIT_MAX_MS);
+        loop {
+            let current = u64::from(unsafe { GetClipboardSequenceNumber() });
+            if current != before {
+                break;
+            }
+            if Instant::now() >= deadline {
+                debug!(
+                    seq = before,
+                    "verify_clipboard_ready: sequence inchangée (aucune copie)"
+                );
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    if !has_text_format_win32() {
+        debug!("verify_clipboard_ready: aucun format texte dans le presse-papiers");
+        return false;
+    }
+    true
+}
+
+fn register_keyboard_raw_input(hwnd: HWND) -> bool {
+    const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
+    const HID_USAGE_GENERIC_KEYBOARD: u16 = 0x06;
+    let rid = [RAWINPUTDEVICE {
+        usUsagePage: HID_USAGE_PAGE_GENERIC,
+        usUsage: HID_USAGE_GENERIC_KEYBOARD,
+        dwFlags: RIDEV_INPUTSINK,
+        hwndTarget: hwnd,
+    }];
+    let ok = unsafe {
+        RegisterRawInputDevices(&rid, std::mem::size_of::<RAWINPUTDEVICE>() as u32).is_ok()
+    };
+    if !ok {
+        warn!("RegisterRawInputDevices échoué — fallback WM_CLIPBOARDUPDATE filtré");
+    } else {
+        info!("listener Windows Raw Input Ctrl+C actif");
+    }
+    ok
+}
+
 fn clipboard_thread_main(
     impulse_tx: mpsc::Sender<ClipboardImpulse>,
     ready_tx: std::sync::mpsc::Sender<Result<isize, RunaError>>,
     suppress_until_ms: Arc<AtomicU64>,
+    mode: Arc<AtomicU8>,
 ) {
     if let Err(err) = ensure_window_class() {
         let _ = ready_tx.send(Err(err));
@@ -225,6 +362,8 @@ fn clipboard_thread_main(
         has_emitted: false,
         last_at: Instant::now(),
         suppress_until_ms,
+        raw_input_active: false,
+        c_key_down: false,
     });
     let state_ptr = Box::into_raw(state);
 
@@ -269,6 +408,19 @@ fn clipboard_thread_main(
         }));
         return;
     }
+
+    let raw_input_active = register_keyboard_raw_input(hwnd);
+    unsafe {
+        (*state_ptr).raw_input_active = raw_input_active;
+    }
+    mode.store(
+        if raw_input_active {
+            MODE_RAW_INPUT
+        } else {
+            MODE_CLIPBOARD_FALLBACK
+        },
+        Ordering::SeqCst,
+    );
 
     let _ = ready_tx.send(Ok(hwnd.0 as isize));
 
@@ -327,6 +479,66 @@ fn ensure_window_class() -> Result<(), RunaError> {
     }
 }
 
+unsafe fn handle_raw_input(state: &mut ListenerState, lparam: LPARAM) {
+    let mut raw = RAWINPUT::default();
+    let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+    let header_size = std::mem::size_of::<RAWINPUTHEADER>() as u32;
+    let copied = unsafe {
+        GetRawInputData(
+            HRAWINPUT(lparam.0 as *mut std::ffi::c_void),
+            RID_INPUT,
+            Some((&raw mut raw).cast()),
+            &mut size,
+            header_size,
+        )
+    };
+    if copied == u32::MAX || copied < header_size {
+        return;
+    }
+    if raw.header.dwType != RIM_TYPEKEYBOARD.0 {
+        return;
+    }
+    // Ignorer les touches injectées (ex. SendInput, macros virtuelles).
+    if raw.header.hDevice.is_invalid() || raw.header.hDevice.0.is_null() {
+        return;
+    }
+
+    let kb = unsafe { raw.data.keyboard };
+    if kb.VKey != VK_C.0 {
+        return;
+    }
+
+    let is_break = (u32::from(kb.Flags) & RI_KEY_BREAK) != 0;
+    if is_break {
+        state.c_key_down = false;
+        return;
+    }
+
+    // Ignorer l'auto-repeat quand la touche C reste maintenue.
+    if state.c_key_down {
+        return;
+    }
+    state.c_key_down = true;
+
+    if !is_ctrl_only_down() {
+        return;
+    }
+    if now_epoch_ms() < state.suppress_until_ms.load(Ordering::SeqCst) {
+        return;
+    }
+    if is_runa_foreground_win32() {
+        return;
+    }
+
+    let seq = unsafe { GetClipboardSequenceNumber() };
+    let impulse = ClipboardImpulse::keyboard_ctrl_c(Some(u64::from(seq)));
+    if let Err(err) = state.impulse_tx.try_send(impulse) {
+        debug!(?err, "impulsion Raw Input non envoyée (canal plein ou fermé)");
+    } else {
+        debug!(seq, "Raw Input Ctrl+C → impulsion");
+    }
+}
+
 unsafe extern "system" fn clipboard_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -344,33 +556,53 @@ unsafe extern "system" fn clipboard_wnd_proc(
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
+            WM_INPUT => {
+                let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ListenerState;
+                if !state_ptr.is_null() {
+                    let state = &mut *state_ptr;
+                    if state.raw_input_active {
+                        handle_raw_input(state, lparam);
+                    }
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
             WM_CLIPBOARDUPDATE => {
                 let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ListenerState;
                 if !state_ptr.is_null() {
                     let state = &mut *state_ptr;
                     let seq = GetClipboardSequenceNumber();
-                    let epoch = now_epoch_ms();
-                    if epoch < state.suppress_until_ms.load(Ordering::SeqCst) {
-                        debug!(seq, "WM_CLIPBOARDUPDATE supprimé (écriture interne)");
+                    if state.raw_input_active {
+                        debug!(seq, "WM_CLIPBOARDUPDATE observé (géré par Raw Input)");
                     } else {
-                        let now = Instant::now();
-                        if should_emit_impulse(state.has_emitted, state.last_at, now, COALESCE_MS) {
-                            state.has_emitted = true;
-                            state.last_at = now;
-                            let impulse = ClipboardImpulse {
-                                sequence_hint: Some(u64::from(seq)),
-                                immediate: false,
-                            };
-                            if let Err(err) = state.impulse_tx.try_send(impulse) {
-                                debug!(
-                                    ?err,
-                                    "impulsion clipboard non envoyée (canal plein ou fermé)"
-                                );
-                            } else {
-                                debug!(seq, "WM_CLIPBOARDUPDATE → impulsion");
-                            }
+                        let epoch = now_epoch_ms();
+                        if epoch < state.suppress_until_ms.load(Ordering::SeqCst) {
+                            debug!(seq, "WM_CLIPBOARDUPDATE supprimé (écriture interne)");
+                        } else if is_runa_foreground_win32() {
+                            debug!(seq, "WM_CLIPBOARDUPDATE ignoré (Runa au premier plan)");
+                        } else if !is_ctrl_only_down() || !has_text_format_win32() {
+                            debug!(seq, "WM_CLIPBOARDUPDATE ignoré (hors Ctrl+C texte)");
                         } else {
-                            debug!(seq, "WM_CLIPBOARDUPDATE coalescé");
+                            let now = Instant::now();
+                            if should_emit_impulse(
+                                state.has_emitted,
+                                state.last_at,
+                                now,
+                                FALLBACK_COALESCE_MS,
+                            ) {
+                                state.has_emitted = true;
+                                state.last_at = now;
+                                let impulse = ClipboardImpulse::clipboard(Some(u64::from(seq)));
+                                if let Err(err) = state.impulse_tx.try_send(impulse) {
+                                    debug!(
+                                        ?err,
+                                        "impulsion clipboard non envoyée (canal plein ou fermé)"
+                                    );
+                                } else {
+                                    debug!(seq, "WM_CLIPBOARDUPDATE fallback → impulsion");
+                                }
+                            } else {
+                                debug!(seq, "WM_CLIPBOARDUPDATE coalescé");
+                            }
                         }
                     }
                 }
@@ -475,7 +707,7 @@ fn try_write_clipboard_utf16(text: &str) -> Result<(), RunaError> {
 }
 
 fn write_clipboard_utf16(text: &str) -> Result<(), RunaError> {
-    const ATTEMPTS: usize = 5;
+    const ATTEMPTS: usize = 10;
     let mut last_err = None;
     for attempt in 0..ATTEMPTS {
         match try_write_clipboard_utf16(text) {
@@ -486,7 +718,7 @@ fn write_clipboard_utf16(text: &str) -> Result<(), RunaError> {
             Err(err) => {
                 last_err = Some(err);
                 if attempt + 1 < ATTEMPTS {
-                    std::thread::sleep(Duration::from_millis(15));
+                    std::thread::sleep(Duration::from_millis(20));
                 }
             }
         }

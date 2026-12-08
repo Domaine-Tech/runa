@@ -13,6 +13,8 @@ pub enum WindowToken {
     },
     Linux {
         pid: u32,
+        #[serde(default)]
+        window_id: Option<u32>,
     },
     /// Placeholder lorsque la capture n'est pas encore implémentée.
     Unknown,

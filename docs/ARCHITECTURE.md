@@ -1,5 +1,7 @@
 # Architecture Runa
 
+> **TL;DR** : Architecture hexagonale 5 crates (`shared-types`, `shared-utils`, `platform-engine`, `ai-engine`, `apps/desktop/src-tauri` composition root) + UI Svelte 5 (`bindings.ts` specta), `RunaError` unique, Tokio pour IPC/portails et thread `llm-worker` dédié.
+
 Runa est une application de bureau 100 % locale (concurrent de Reverso) qui s’exécute en daemon (barre système) avec **deux surfaces UI** :
 - **Popup rapide** frameless préchargée après un double `Ctrl+C` (`Ctrl+C+C` &lt; 400 ms), idéalement près de la sélection.
 - **Fenêtre principale** (clic tray) : saisie libre, correction / reformulation / traduction, copier / coller / remplacer.

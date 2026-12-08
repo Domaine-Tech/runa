@@ -108,6 +108,46 @@ async downloadModel() : Promise<Result<null, RunaError>> {
     else return { status: "error", error: e  as any };
 }
 },
+async downloadModelProfile(profile: ModelProfileId) : Promise<Result<null, RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("download_model_profile", { profile }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listModelProfiles() : Promise<Result<ModelProfileInfo[], RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_model_profiles") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async selectModelProfile(profile: ModelProfileId) : Promise<Result<string, RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("select_model_profile", { profile }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getAiRuntimeInfo() : Promise<Result<AiRuntimeInfo, RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_ai_runtime_info") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setAiPreferences(frenchTypography: boolean, promptLookupSpeculation: boolean, autoRerunOnOptionChange: boolean) : Promise<Result<AiConfig, RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_ai_preferences", { frenchTypography, promptLookupSpeculation, autoRerunOnOptionChange }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async setAiGpuLayers(nGpuLayers: number) : Promise<Result<number, RunaError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_ai_gpu_layers", { nGpuLayers }) };
@@ -171,6 +211,46 @@ async setHistoryConfig(history: HistoryConfig) : Promise<Result<HistoryConfig, R
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async getUpdateStatus() : Promise<Result<UpdateStatus, RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_update_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async checkForUpdate() : Promise<Result<UpdateStatus, RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("check_for_update") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async installUpdate() : Promise<Result<null, RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("install_update") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getTriggerRuntimeInfo() : Promise<Result<TriggerRuntimeInfo, RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_trigger_runtime_info") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setTriggerWindowMs(windowMs: number) : Promise<Result<number, RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_trigger_window_ms", { windowMs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -201,7 +281,27 @@ keep_alive_ms?: number | null; max_tokens: number; temperature_correct: number; 
 /**
  * Tons personnalisés définis par l'utilisateur (BL-006).
  */
-custom_tones?: CustomTone[] }
+custom_tones?: CustomTone[]; 
+/**
+ * Profil de modèle actif (BL-017).
+ */
+model_profile?: ModelProfileId; 
+/**
+ * Espaces fines insécables françaises avant ? ! ; : en correction (BL-017).
+ */
+french_typography?: boolean; 
+/**
+ * Spéculation n-gram (Prompt Lookup Decoding) en correction fidèle (BL-017).
+ */
+prompt_lookup_speculation?: boolean; 
+/**
+ * Relance automatique au changement d'option (BL-017).
+ */
+auto_rerun_on_option_change?: boolean }
+/**
+ * État d'exécution réel du moteur IA local.
+ */
+export type AiRuntimeInfo = { llama_enabled: boolean; gpu_compiled: boolean; gpu_available: boolean; active_model_name: string; active_profile: ModelProfileId }
 /**
  * Configuration applicative (chargée depuis TOML via `shared-utils`).
  */
@@ -239,7 +339,11 @@ export type HistoryMode = "correct" | "translate"
 /**
  * Événements de streaming du moteur IA vers l'UI.
  */
-export type InferenceEvent = { type: "started"; generation_id: number } | { type: "token"; generation_id: number; text: string } | { type: "done"; generation_id: number; full_text: string } | { type: "cancelled"; generation_id: number } | { type: "error"; generation_id: number; error: RunaError }
+export type InferenceEvent = { type: "started"; generation_id: number } | { type: "token"; generation_id: number; text: string } | { type: "done"; generation_id: number; full_text: string; metrics?: InferenceMetrics | null } | { type: "cancelled"; generation_id: number } | { type: "error"; generation_id: number; error: RunaError }
+/**
+ * Métriques d'une génération locale (jamais de texte utilisateur).
+ */
+export type InferenceMetrics = { duration_ms: number; ttft_ms: number; tokens_generated: number; tokens_per_sec: number; using_gpu: boolean; from_cache: boolean }
 /**
  * Langues supportées pour la traduction.
  */
@@ -247,7 +351,31 @@ export type Language = "auto" | "fr" | "en" | "es" | "de" | "it" | "pt" | "ja"
 /**
  * Progression du téléchargement explicite du modèle GGUF.
  */
-export type ModelDownloadEvent = { type: "started"; total_bytes: number | null } | { type: "progress"; downloaded_bytes: number; total_bytes: number | null } | { type: "done"; path: string } | { type: "error"; error: RunaError }
+export type ModelDownloadEvent = { type: "started"; total_bytes: number | null; profile_id?: ModelProfileId | null } | { type: "progress"; downloaded_bytes: number; total_bytes: number | null; profile_id?: ModelProfileId | null } | { type: "done"; path: string; profile_id?: ModelProfileId | null } | { type: "error"; error: RunaError; profile_id?: ModelProfileId | null }
+/**
+ * Profil de modèle GGUF local (catalogue milieu de gamme à précision).
+ */
+export type ModelProfileId = 
+/**
+ * Ministral 3 3B Q5_K_M — recommandé par défaut (PC milieu de gamme).
+ */
+"fast" | 
+/**
+ * Qwen3 4B Instruct 2507 Q5_K_M — polyvalent 7 langues.
+ */
+"balanced" | 
+/**
+ * Ministral 3 8B Q4_K_M — précision française maximale (GPU >= 6 Go conseillé).
+ */
+"precision" | 
+/**
+ * Ancien modèle par défaut (Qwen2.5-3B Q4_K_M) pour rétrocompatibilité.
+ */
+"legacy"
+/**
+ * Métadonnées et état local d'un profil de modèle.
+ */
+export type ModelProfileInfo = { id: ModelProfileId; name: string; description: string; filename: string; size_bytes: number; recommended_vram_gb: number; installed: boolean; active: boolean; recommended: boolean }
 /**
  * Erreur unifiée de l'application. Seule surface d'erreur publique inter-crates et IPC.
  */
@@ -263,7 +391,7 @@ export type ThemeMode = "system" | "dark" | "light"
 /**
  * Tons de reformulation pour l'onglet Correction.
  */
-export type Tone = "faithful" | "formal" | "concise" | "fluid"
+export type Tone = "faithful" | "fluid" | "formal" | "friendly" | "concise"
 export type TriggerConfig = { 
 /**
  * Fenêtre maximale entre deux impulsions (ms).
@@ -296,7 +424,15 @@ export type TriggerEvent = { clipboard_text: string; origin: WindowToken; sequen
 /**
  * Position caret / sélection (écran) si disponible — pour placer la popup.
  */
-caret: ScreenPoint | null }
+caret: ScreenPoint | null; 
+/**
+ * `true` pour l'événement preview immédiat avant lecture presse-papiers.
+ */
+is_preview?: boolean }
+/**
+ * État courant du déclencheur OS exposé à l'UI.
+ */
+export type TriggerRuntimeInfo = { os: string; backend_label: string; active: boolean; sequence_window_ms: number; detail: string | null }
 /**
  * `#[serde(default)]` au niveau struct : configs TOML sans les clés thème
  * restent valides (remplies via `Default`) ; specta exporte des champs requis.
@@ -314,10 +450,11 @@ font_family: string | null }
  * Densité de l'UI (la popup force toujours `compact` côté front).
  */
 export type UiDensity = "compact" | "comfortable"
+export type UpdateStatus = { status: "idle" } | { status: "checking" } | { status: "up_to_date"; current_version: string } | { status: "available"; current_version: string; version: string; notes: string | null; pub_date: string | null; release_url: string } | { status: "downloading"; version: string; downloaded_bytes: number; total_bytes: number | null } | { status: "installing"; version: string } | { status: "error"; message: string; release_url: string }
 /**
  * Jeton opaque de la fenêtre active capturée avant l'ouverture de la popup.
  */
-export type WindowToken = { platform: "windows"; hwnd: number } | { platform: "macos"; pid: number } | { platform: "linux"; pid: number } | 
+export type WindowToken = { platform: "windows"; hwnd: number } | { platform: "macos"; pid: number } | { platform: "linux"; pid: number; window_id?: number | null } | 
 /**
  * Placeholder lorsque la capture n'est pas encore implémentée.
  */
@@ -325,7 +462,7 @@ export type WindowToken = { platform: "windows"; hwnd: number } | { platform: "m
 /**
  * Contexte de rédaction pour la reformulation (axe orthogonal au ton).
  */
-export type WritingContext = "mail" | "chat" | "note"
+export type WritingContext = "general" | "mail" | "chat" | "note"
 
 /** tauri-specta globals **/
 

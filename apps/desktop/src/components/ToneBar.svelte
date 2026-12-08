@@ -1,27 +1,45 @@
 <script lang="ts">
   import { commands, type CustomTone, type Tone, type WritingContext } from "../lib/bindings";
   import { store } from "../lib/store.svelte";
-  import { CONTEXT_LABELS, TONE_LABELS } from "../lib/theme";
+  import {
+    CONTEXT_DESCRIPTIONS,
+    CONTEXT_LABELS,
+    TONE_DESCRIPTIONS,
+    TONE_LABELS,
+  } from "../lib/theme";
 
   interface Props {
     tone: Tone;
     context: WritingContext;
+    canRun?: boolean | undefined;
+    showShortcutHint?: boolean | undefined;
     ontone: (tone: Tone) => void;
     oncontext: (context: WritingContext) => void;
+    oncustomtone?: ((id: string | null) => void) | undefined;
     onrun: () => void;
   }
 
-  let { tone, context, ontone, oncontext, onrun }: Props = $props();
+  let {
+    tone,
+    context,
+    canRun = true,
+    showShortcutHint = false,
+    ontone,
+    oncontext,
+    oncustomtone,
+    onrun,
+  }: Props = $props();
 
-  const tones: Tone[] = ["faithful", "fluid", "formal", "concise"];
-  const contexts: WritingContext[] = ["mail", "chat", "note"];
+  const tones: Tone[] = ["faithful", "fluid", "formal", "friendly", "concise"];
+  const contexts: WritingContext[] = ["general", "mail", "chat", "note"];
 
   let showAddModal = $state(false);
   let newLabel = $state("");
   let newInstructions = $state("");
+  let contextDisabled = $derived(tone === "faithful" && store.activeCustomToneId === null);
 
   const chip = (active: boolean) =>
-    `rounded-lg px-3 py-1 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-runa-accent ${
+    `rounded-lg px-3 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-runa-accent ${
       active
         ? "bg-runa-accent text-runa-accent-fg"
         : "bg-runa-chip text-runa-muted hover:text-runa-text"
@@ -37,7 +55,11 @@
     const res = await commands.saveCustomTone(toneToSave);
     if (res.status === "ok") {
       store.customTones = res.data;
-      store.activeCustomToneId = toneToSave.id;
+      if (oncustomtone) {
+        oncustomtone(toneToSave.id);
+      } else {
+        store.activeCustomToneId = toneToSave.id;
+      }
     }
     newLabel = "";
     newInstructions = "";
@@ -59,7 +81,15 @@
 <div class="mb-2 flex flex-col gap-1">
   <div class="flex flex-wrap items-center gap-1">
     {#each contexts as c (c)}
-      <button type="button" class={chip(context === c)} onclick={() => oncontext(c)}>
+      <button
+        type="button"
+        disabled={contextDisabled}
+        title={contextDisabled
+          ? "Contexte ignoré en mode Fidèle (orthographe et grammaire seules)"
+          : CONTEXT_DESCRIPTIONS[c]}
+        class={chip(context === c)}
+        onclick={() => oncontext(c)}
+      >
         {CONTEXT_LABELS[c]}
       </button>
     {/each}
@@ -69,6 +99,7 @@
     {#each tones as t (t)}
       <button
         type="button"
+        title={TONE_DESCRIPTIONS[t]}
         class={chip(tone === t && store.activeCustomToneId === null)}
         onclick={() => {
           store.activeCustomToneId = null;
@@ -85,7 +116,12 @@
           type="button"
           class="rounded-l-lg px-2.5 py-1 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-runa-accent"
           onclick={() => {
-            store.activeCustomToneId = store.activeCustomToneId === ct.id ? null : ct.id;
+            const next = store.activeCustomToneId === ct.id ? null : ct.id;
+            if (oncustomtone) {
+              oncustomtone(next);
+            } else {
+              store.activeCustomToneId = next;
+            }
           }}
         >
           {ct.label}
@@ -112,10 +148,14 @@
 
     <button
       type="button"
-      class="ml-auto rounded-lg bg-runa-chip px-3 py-1 text-xs text-runa-text hover:bg-runa-chipHover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-runa-accent"
+      disabled={!canRun}
+      class="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-runa-chip px-3 py-1 text-xs text-runa-text transition-colors hover:bg-runa-chipHover disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-runa-accent"
       onclick={onrun}
     >
-      Lancer
+      <span>Lancer</span>
+      {#if showShortcutHint}
+        <kbd class="rounded bg-runa-panel/80 px-1 py-0.5 font-mono text-[9px] text-runa-muted">Ctrl+↵</kbd>
+      {/if}
     </button>
   </div>
 

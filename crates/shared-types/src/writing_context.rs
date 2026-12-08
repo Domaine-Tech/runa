@@ -5,18 +5,20 @@ use specta::Type;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum WritingContext {
+    #[default]
+    General,
     Mail,
     Chat,
-    #[default]
     Note,
 }
 
 impl WritingContext {
     pub const fn as_prompt_label(self) -> &'static str {
         match self {
+            Self::General => "Général",
             Self::Mail => "Mail",
             Self::Chat => "Chat",
-            Self::Note => "Note",
+            Self::Note => "Mémo",
         }
     }
 }

@@ -8,13 +8,15 @@
     mode: "popup" | "main";
     activeTab: TabId;
     /** Version runtime Tauri (ex. 1.0.1), affichée à côté du titre. */
-    version?: string;
+    version?: string | undefined;
+    updateAvailableVersion?: string | null | undefined;
+    onupdateclick?: (() => void) | undefined;
     ontab: (tab: TabId) => void;
-    ondrag?: (e: MouseEvent) => void;
-    ondblclick?: () => void;
-    onminimize?: () => void;
-    onmaximize?: () => void;
-    onclose?: () => void;
+    ondrag?: ((e: MouseEvent) => void) | undefined;
+    ondblclick?: (() => void) | undefined;
+    onminimize?: (() => void) | undefined;
+    onmaximize?: (() => void) | undefined;
+    onclose?: (() => void) | undefined;
     children?: import("svelte").Snippet;
   }
 
@@ -22,6 +24,8 @@
     mode,
     activeTab,
     version = "",
+    updateAvailableVersion = null,
+    onupdateclick,
     ontab,
     ondrag,
     ondblclick,
@@ -50,6 +54,16 @@
         <span class="text-[11px] tabular-nums text-runa-muted" title="Version">
           v{version}
         </span>
+      {/if}
+      {#if updateAvailableVersion}
+        <button
+          type="button"
+          class="rounded-full bg-runa-accent px-2 py-0.5 text-[10px] font-medium text-runa-accent-fg transition-opacity hover:opacity-90"
+          title="Mise à jour disponible"
+          onclick={() => onupdateclick?.()}
+        >
+          MAJ v{updateAvailableVersion}
+        </button>
       {/if}
     </div>
     <div class="relative z-10">

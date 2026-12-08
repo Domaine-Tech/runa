@@ -1,8 +1,9 @@
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
-use shared_types::{AppConfig, RunaError, TriggerEvent};
+use shared_types::{AppConfig, RunaError, TriggerEvent, TriggerRuntimeInfo};
 use shared_utils::{InstantMillis, SequenceDetector, SequenceOutcome};
 use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, info, warn};
@@ -16,6 +17,8 @@ pub trait TriggerEngine: Send + Sync {
     async fn start(&self) -> Result<(), RunaError>;
     async fn stop(&self) -> Result<(), RunaError>;
     fn subscribe(&self) -> broadcast::Receiver<TriggerEvent>;
+    fn set_window_ms(&self, window_ms: u64);
+    fn runtime_info(&self) -> TriggerRuntimeInfo;
 }
 
 pub fn create_trigger_engine(
@@ -30,16 +33,23 @@ struct DefaultTriggerEngine {
     config: AppConfig,
     events: broadcast::Sender<TriggerEvent>,
     stop_tx: Mutex<Option<mpsc::Sender<()>>>,
+    window_ms: Arc<AtomicU64>,
+    started: Arc<AtomicBool>,
+    last_error: Mutex<Option<String>>,
 }
 
 impl DefaultTriggerEngine {
     fn new(stack: Arc<PlatformStack>, config: AppConfig) -> Self {
         let (events, _) = broadcast::channel(16);
+        let window_ms = Arc::new(AtomicU64::new(config.trigger.sequence_window_ms));
         Self {
             stack,
             config,
             events,
             stop_tx: Mutex::new(None),
+            window_ms,
+            started: Arc::new(AtomicBool::new(false)),
+            last_error: Mutex::new(None),
         }
     }
 }
@@ -57,15 +67,33 @@ impl TriggerEngine for DefaultTriggerEngine {
             *guard = Some(stop_tx);
         }
 
-        self.stack.clipboard.start(impulse_tx).await?;
+        if let Err(err) = self.stack.clipboard.start(impulse_tx).await {
+            if let Ok(mut guard) = self.last_error.lock() {
+                *guard = Some(err.to_string());
+            }
+            return Err(err);
+        }
+        self.started.store(true, Ordering::SeqCst);
+        if let Ok(mut guard) = self.last_error.lock() {
+            *guard = None;
+        }
 
         let stack = Arc::clone(&self.stack);
         let events = self.events.clone();
-        let window_ms = self.config.trigger.sequence_window_ms;
+        let window_ms_ref = Arc::clone(&self.window_ms);
+        let started_ref = Arc::clone(&self.started);
         let required_hits = self.config.trigger.required_hits;
+        let min_interval_ms = self.stack.clipboard.min_interval_ms();
+        let cooldown_ms = self.stack.clipboard.cooldown_ms();
 
         tokio::spawn(async move {
-            let mut detector = SequenceDetector::new(window_ms, required_hits);
+            let mut detector = SequenceDetector::with_guards(
+                window_ms_ref.load(Ordering::Relaxed),
+                required_hits,
+                min_interval_ms,
+                cooldown_ms,
+            );
+            let mut armed_seq_hint: Option<u64> = None;
             loop {
                 tokio::select! {
                     _ = stop_rx.recv() => {
@@ -75,10 +103,20 @@ impl TriggerEngine for DefaultTriggerEngine {
                     impulse = impulse_rx.recv() => {
                         let Some(impulse) = impulse else { break };
                         let fired_sequence_ms = if impulse.immediate {
+                            armed_seq_hint = None;
                             Some(0)
                         } else {
-                            match detector.record(InstantMillis::now()) {
+                            detector.set_window_ms(window_ms_ref.load(Ordering::Relaxed));
+                            let impulse_at = impulse.at.unwrap_or_else(InstantMillis::now);
+                            match detector.record(impulse_at) {
+                                SequenceOutcome::Ignored => {
+                                    debug!("impulsion Ctrl+C ignorée (rebond/cooldown)");
+                                    continue;
+                                }
                                 SequenceOutcome::Armed { hits } => {
+                                    if hits == 1 {
+                                        armed_seq_hint = impulse.sequence_hint;
+                                    }
                                     tracing::info!(hits, "impulsion Ctrl+C armée");
                                     None
                                 }
@@ -88,6 +126,21 @@ impl TriggerEngine for DefaultTriggerEngine {
                         let Some(sequence_ms) = fired_sequence_ms else {
                             continue;
                         };
+                        let seq_hint = armed_seq_hint.take();
+
+                        if !impulse.immediate && stack.clipboard.is_self_foreground() {
+                            debug!("trigger ignoré (fenêtre Runa au premier plan)");
+                            continue;
+                        }
+
+                        if !impulse.immediate
+                            && impulse.requires_clipboard_change
+                            && !stack.clipboard.verify_clipboard_ready(seq_hint).await
+                        {
+                            debug!("trigger ignoré (presse-papiers inchangé ou non-texte)");
+                            continue;
+                        }
+
                         let fired_at = Instant::now();
                         // Focus avant show() — le foreground est encore l'app source.
                         let origin = match stack.focus.capture_foreground().await {
@@ -104,6 +157,7 @@ impl TriggerEngine for DefaultTriggerEngine {
                             origin: origin.clone(),
                             sequence_ms,
                             caret: None,
+                            is_preview: true,
                         };
                         match events.send(preview) {
                             Ok(n) => info!(
@@ -142,6 +196,7 @@ impl TriggerEngine for DefaultTriggerEngine {
                             origin,
                             sequence_ms,
                             caret,
+                            is_preview: false,
                         };
                         match events.send(hydrated) {
                             Ok(n) => info!(
@@ -162,6 +217,7 @@ impl TriggerEngine for DefaultTriggerEngine {
                     }
                 }
             }
+            started_ref.store(false, Ordering::SeqCst);
             let _ = stack.clipboard.stop().await;
         });
 
@@ -169,6 +225,7 @@ impl TriggerEngine for DefaultTriggerEngine {
     }
 
     async fn stop(&self) -> Result<(), RunaError> {
+        self.started.store(false, Ordering::SeqCst);
         let tx = {
             let mut guard = self.stop_tx.lock().map_err(|_| RunaError::Internal {
                 message: "trigger stop mutex empoisonné".into(),
@@ -183,6 +240,21 @@ impl TriggerEngine for DefaultTriggerEngine {
 
     fn subscribe(&self) -> broadcast::Receiver<TriggerEvent> {
         self.events.subscribe()
+    }
+
+    fn set_window_ms(&self, window_ms: u64) {
+        self.window_ms.store(window_ms, Ordering::Relaxed);
+    }
+
+    fn runtime_info(&self) -> TriggerRuntimeInfo {
+        let detail = self.last_error.lock().ok().and_then(|g| g.clone());
+        TriggerRuntimeInfo {
+            os: std::env::consts::OS.to_string(),
+            backend_label: self.stack.clipboard.backend_label(),
+            active: self.started.load(Ordering::Relaxed),
+            sequence_window_ms: self.window_ms.load(Ordering::Relaxed),
+            detail,
+        }
     }
 }
 
@@ -236,6 +308,8 @@ mod mock_tests {
         text: Mutex<String>,
         impulse_tx: Mutex<Option<mpsc::Sender<ClipboardImpulse>>>,
         focus_order: Mutex<Vec<&'static str>>,
+        self_foreground: std::sync::atomic::AtomicBool,
+        clipboard_ready: Mutex<Option<bool>>,
     }
 
     struct MockClipboard {
@@ -266,6 +340,14 @@ mod mock_tests {
         async fn write_text(&self, text: &str) -> Result<(), RunaError> {
             *self.shared.text.lock().expect("lock") = text.to_string();
             Ok(())
+        }
+
+        fn is_self_foreground(&self) -> bool {
+            self.shared.self_foreground.load(Ordering::SeqCst)
+        }
+
+        async fn verify_clipboard_ready(&self, _seq_before: Option<u64>) -> bool {
+            self.shared.clipboard_ready.lock().expect("lock").unwrap_or(true)
         }
     }
 
@@ -317,12 +399,22 @@ mod mock_tests {
             .as_ref()
             .expect("impulse channel")
             .clone();
-        tx.send(ClipboardImpulse {
-            sequence_hint: None,
-            immediate: false,
-        })
-        .await
-        .expect("send impulse");
+        tx.send(ClipboardImpulse::clipboard(None))
+            .await
+            .expect("send impulse");
+    }
+
+    async fn send_keyboard_impulse(shared: &MockShared, seq: u64) {
+        let tx = shared
+            .impulse_tx
+            .lock()
+            .expect("lock")
+            .as_ref()
+            .expect("impulse channel")
+            .clone();
+        tx.send(ClipboardImpulse::keyboard_ctrl_c(Some(seq)))
+            .await
+            .expect("send keyboard impulse");
     }
 
     async fn recv_preview(rx: &mut broadcast::Receiver<TriggerEvent>) -> TriggerEvent {
@@ -330,6 +422,7 @@ mod mock_tests {
             .await
             .expect("timeout preview")
             .expect("recv preview");
+        assert!(event.is_preview, "preview doit avoir is_preview = true");
         assert!(
             event.clipboard_text.is_empty(),
             "preview doit avoir un texte vide"
@@ -345,7 +438,7 @@ mod mock_tests {
                 .await
                 .expect("timeout hydrated")
                 .expect("recv hydrated");
-            if !event.clipboard_text.is_empty() {
+            if !event.is_preview {
                 return event;
             }
         }
@@ -403,6 +496,45 @@ mod mock_tests {
             hydrated.sequence_ms
         );
         assert!(hydrated.caret.is_some());
+
+        engine.stop().await.expect("stop");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn self_foreground_blocks_trigger() {
+        let shared = Arc::new(MockShared::default());
+        shared.self_foreground.store(true, Ordering::SeqCst);
+        *shared.text.lock().expect("lock") = "texte".into();
+        let engine = create_trigger_engine(mock_stack(Arc::clone(&shared)), AppConfig::default());
+        let mut rx = engine.subscribe();
+        engine.start().await.expect("start");
+
+        send_impulse(&shared).await;
+        send_impulse(&shared).await;
+
+        let res = tokio::time::timeout(Duration::from_millis(120), rx.recv()).await;
+        assert!(res.is_err(), "aucun événement attendu si Runa est foreground");
+
+        engine.stop().await.expect("stop");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn unready_clipboard_blocks_keyboard_trigger() {
+        let shared = Arc::new(MockShared::default());
+        *shared.clipboard_ready.lock().expect("lock") = Some(false);
+        *shared.text.lock().expect("lock") = "texte".into();
+        let engine = create_trigger_engine(mock_stack(Arc::clone(&shared)), AppConfig::default());
+        let mut rx = engine.subscribe();
+        engine.start().await.expect("start");
+
+        send_keyboard_impulse(&shared, 42).await;
+        send_keyboard_impulse(&shared, 42).await;
+
+        let res = tokio::time::timeout(Duration::from_millis(120), rx.recv()).await;
+        assert!(
+            res.is_err(),
+            "aucun événement attendu si verify_clipboard_ready() == false"
+        );
 
         engine.stop().await.expect("stop");
     }

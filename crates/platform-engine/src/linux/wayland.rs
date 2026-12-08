@@ -1,5 +1,6 @@
 //! Watcher `ext-data-control-v1` / `wlr-data-control-unstable-v1` sur thread dédié.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
@@ -12,8 +13,9 @@ use shared_types::RunaError;
 use shared_utils::should_emit_impulse;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
+use wayland_client::backend::ObjectId;
 use wayland_client::protocol::{wl_registry, wl_seat::WlSeat};
-use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_device_v1::{self, ExtDataControlDeviceV1},
     ext_data_control_manager_v1::ExtDataControlManagerV1,
@@ -30,9 +32,16 @@ use wayland_protocols_wlr::data_control::v1::client::{
 use crate::clipboard::ClipboardImpulse;
 use crate::linux_select::ClipboardBackend;
 
-const COALESCE_MS: u64 = 40;
-const SUPPRESS_WRITE_MS: u64 = 100;
-const PREFERRED_MIME: &[&str] = &["text/plain;charset=utf-8", "text/plain", "TEXT", "STRING"];
+const COALESCE_MS: u64 = 85;
+const SUPPRESS_WRITE_MS: u64 = 350;
+const READ_TIMEOUT_MS: u64 = 1500;
+const PREFERRED_MIME: &[&str] = &[
+    "text/plain;charset=utf-8",
+    "text/plain",
+    "UTF8_STRING",
+    "TEXT",
+    "STRING",
+];
 
 pub enum ClipCmd {
     Read(Sender<Result<String, RunaError>>),
@@ -58,6 +67,15 @@ enum Offer {
     Wlr(ZwlrDataControlOfferV1),
 }
 
+impl Offer {
+    fn destroy_proxy(&self) {
+        match self {
+            Self::Ext(o) => o.destroy(),
+            Self::Wlr(o) => o.destroy(),
+        }
+    }
+}
+
 struct OfferInfo {
     offer: Offer,
     mimes: Vec<String>,
@@ -68,11 +86,14 @@ struct State {
     suppress_until_ms: Arc<AtomicU64>,
     has_emitted: bool,
     last_at: Instant,
+    initialized: bool,
+    suppress_read_impulses: bool,
+    emit_impulses: bool,
     seat: Option<WlSeat>,
     manager: Option<Manager>,
     device: Option<Device>,
     current: Option<OfferInfo>,
-    pending: Option<OfferInfo>,
+    pending_offers: HashMap<ObjectId, OfferInfo>,
     serving: Option<Vec<u8>>,
     stop: bool,
     prefer_ext: bool,
@@ -80,6 +101,17 @@ struct State {
 
 impl State {
     fn emit_impulse(&mut self) {
+        if !self.emit_impulses || !self.initialized || self.suppress_read_impulses {
+            return;
+        }
+        let has_text = self
+            .current
+            .as_ref()
+            .is_some_and(|info| has_text_mime(&info.mimes));
+        if !has_text {
+            debug!("wayland selection ignorée (aucun MIME texte)");
+            return;
+        }
         let epoch = now_epoch_ms();
         if epoch < self.suppress_until_ms.load(Ordering::SeqCst) {
             debug!("wayland selection supprimée (écriture interne)");
@@ -92,10 +124,7 @@ impl State {
         }
         self.has_emitted = true;
         self.last_at = now;
-        let impulse = ClipboardImpulse {
-            sequence_hint: None,
-            immediate: false,
-        };
+        let impulse = ClipboardImpulse::clipboard(None);
         if let Err(err) = self.impulse_tx.try_send(impulse) {
             debug!(?err, "impulsion wayland non envoyée");
         } else {
@@ -121,15 +150,46 @@ impl State {
         }
         drop(write_fd);
         let _ = event_queue.flush();
-        // Laisser le compositor écrire dans le pipe.
         let _ = conn.flush();
-        std::thread::sleep(Duration::from_millis(5));
+
         let mut file = std::fs::File::from(read_fd);
         let mut buf = Vec::new();
-        file.read_to_end(&mut buf)
-            .map_err(|e| RunaError::Clipboard {
-                message: format!("lecture pipe Wayland: {e}"),
-            })?;
+        let mut chunk = [0u8; 4096];
+        let deadline = Instant::now() + Duration::from_millis(READ_TIMEOUT_MS);
+
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let wait_ms = u16::try_from(remaining.as_millis()).unwrap_or(u16::MAX);
+            let mut fds = [PollFd::new(file.as_fd(), PollFlags::POLLIN)];
+            match poll(&mut fds, PollTimeout::from(wait_ms)) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let rev = fds[0].revents().unwrap_or(PollFlags::empty());
+                    if rev.contains(PollFlags::POLLIN) {
+                        match file.read(&mut chunk) {
+                            Ok(0) => break,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                            Err(err) => {
+                                return Err(RunaError::Clipboard {
+                                    message: format!("lecture pipe Wayland: {err}"),
+                                });
+                            }
+                        }
+                    } else if rev.intersects(PollFlags::POLLHUP | PollFlags::POLLERR) {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    return Err(RunaError::Clipboard {
+                        message: format!("poll pipe Wayland: {err}"),
+                    });
+                }
+            }
+        }
+
         String::from_utf8(buf).map_err(|e| RunaError::Clipboard {
             message: format!("utf-8 presse-papiers: {e}"),
         })
@@ -146,6 +206,9 @@ impl State {
         let device = self.device.as_ref().ok_or_else(|| RunaError::Clipboard {
             message: "device data-control absent".into(),
         })?;
+        let until = now_epoch_ms().saturating_add(SUPPRESS_WRITE_MS);
+        self.suppress_until_ms.store(until, Ordering::SeqCst);
+        self.serving = Some(text.into_bytes());
         match mgr {
             Manager::Ext(m) => {
                 let source = m.create_data_source(qh, ());
@@ -166,11 +229,16 @@ impl State {
                 }
             }
         }
-        self.serving = Some(text.into_bytes());
-        let until = now_epoch_ms().saturating_add(SUPPRESS_WRITE_MS);
-        self.suppress_until_ms.store(until, Ordering::SeqCst);
         Ok(())
     }
+}
+
+fn has_text_mime(mimes: &[String]) -> bool {
+    mimes.iter().any(|m| {
+        PREFERRED_MIME.contains(&m.as_str())
+            || m.starts_with("text/plain")
+            || m.eq_ignore_ascii_case("text/utf8")
+    })
 }
 
 fn pick_mime(mimes: &[String]) -> Option<&str> {
@@ -179,7 +247,10 @@ fn pick_mime(mimes: &[String]) -> Option<&str> {
             return Some(*pref);
         }
     }
-    mimes.first().map(String::as_str)
+    mimes
+        .iter()
+        .find(|m| m.starts_with("text/plain"))
+        .map(String::as_str)
 }
 
 fn pipe_pair() -> Result<(OwnedFd, OwnedFd), RunaError> {
@@ -199,6 +270,7 @@ pub fn spawn_watcher(
     backend: ClipboardBackend,
     impulse_tx: mpsc::Sender<ClipboardImpulse>,
     suppress_until_ms: Arc<AtomicU64>,
+    emit_impulses: bool,
 ) -> Result<(Sender<ClipCmd>, std::thread::JoinHandle<()>), RunaError> {
     let prefer_ext = matches!(backend, ClipboardBackend::ExtDataControl);
     let (cmd_tx, cmd_rx) = std_mpsc::channel::<ClipCmd>();
@@ -207,9 +279,14 @@ pub fn spawn_watcher(
     let join = std::thread::Builder::new()
         .name("lin-clipboard".into())
         .spawn(move || {
-            if let Err(err) =
-                thread_main(prefer_ext, impulse_tx, suppress_until_ms, cmd_rx, &ready_tx)
-            {
+            if let Err(err) = thread_main(
+                prefer_ext,
+                emit_impulses,
+                impulse_tx,
+                suppress_until_ms,
+                cmd_rx,
+                &ready_tx,
+            ) {
                 let _ = ready_tx.send(Err(err));
             }
         })
@@ -228,6 +305,7 @@ pub fn spawn_watcher(
 
 fn thread_main(
     prefer_ext: bool,
+    emit_impulses: bool,
     impulse_tx: mpsc::Sender<ClipboardImpulse>,
     suppress_until_ms: Arc<AtomicU64>,
     cmd_rx: Receiver<ClipCmd>,
@@ -246,11 +324,14 @@ fn thread_main(
         suppress_until_ms,
         has_emitted: false,
         last_at: Instant::now(),
+        initialized: false,
+        suppress_read_impulses: false,
+        emit_impulses,
         seat: None,
         manager: None,
         device: None,
         current: None,
-        pending: None,
+        pending_offers: HashMap::new(),
         serving: None,
         stop: false,
         prefer_ext,
@@ -286,6 +367,7 @@ fn thread_main(
             message: format!("Wayland roundtrip device: {e}"),
         })?;
 
+    state.initialized = true;
     let _ = ready_tx.send(Ok(()));
 
     while !state.stop {
@@ -296,7 +378,9 @@ fn thread_main(
                     break;
                 }
                 ClipCmd::Read(reply) => {
+                    state.suppress_read_impulses = true;
                     let _ = event_queue.roundtrip(&mut state);
+                    state.suppress_read_impulses = false;
                     let result = state.read_current(&conn, &mut event_queue);
                     let _ = reply.send(result);
                 }
@@ -418,16 +502,22 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for State {
     ) {
         match event {
             ext_data_control_device_v1::Event::DataOffer { id } => {
-                state.pending = Some(OfferInfo {
-                    offer: Offer::Ext(id),
-                    mimes: Vec::new(),
-                });
+                let obj_id = id.id();
+                state.pending_offers.insert(
+                    obj_id,
+                    OfferInfo {
+                        offer: Offer::Ext(id),
+                        mimes: Vec::new(),
+                    },
+                );
             }
             ext_data_control_device_v1::Event::Selection { id } => {
+                let prev = state.current.take();
                 if let Some(offer) = id {
-                    if let Some(mut pending) = state.pending.take() {
-                        pending.offer = Offer::Ext(offer);
-                        state.current = Some(pending);
+                    let obj_id = offer.id();
+                    if let Some(mut info) = state.pending_offers.remove(&obj_id) {
+                        info.offer = Offer::Ext(offer);
+                        state.current = Some(info);
                     } else {
                         state.current = Some(OfferInfo {
                             offer: Offer::Ext(offer),
@@ -435,8 +525,18 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for State {
                         });
                     }
                     state.emit_impulse();
-                } else {
-                    state.current = None;
+                }
+                if let Some(old) = prev {
+                    old.offer.destroy_proxy();
+                }
+            }
+            ext_data_control_device_v1::Event::PrimarySelection { id } => {
+                if let Some(offer) = id {
+                    if let Some(info) = state.pending_offers.remove(&offer.id()) {
+                        info.offer.destroy_proxy();
+                    } else {
+                        offer.destroy();
+                    }
                 }
             }
             ext_data_control_device_v1::Event::Finished => {}
@@ -460,16 +560,22 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for State {
     ) {
         match event {
             zwlr_data_control_device_v1::Event::DataOffer { id } => {
-                state.pending = Some(OfferInfo {
-                    offer: Offer::Wlr(id),
-                    mimes: Vec::new(),
-                });
+                let obj_id = id.id();
+                state.pending_offers.insert(
+                    obj_id,
+                    OfferInfo {
+                        offer: Offer::Wlr(id),
+                        mimes: Vec::new(),
+                    },
+                );
             }
             zwlr_data_control_device_v1::Event::Selection { id } => {
+                let prev = state.current.take();
                 if let Some(offer) = id {
-                    if let Some(mut pending) = state.pending.take() {
-                        pending.offer = Offer::Wlr(offer);
-                        state.current = Some(pending);
+                    let obj_id = offer.id();
+                    if let Some(mut info) = state.pending_offers.remove(&obj_id) {
+                        info.offer = Offer::Wlr(offer);
+                        state.current = Some(info);
                     } else {
                         state.current = Some(OfferInfo {
                             offer: Offer::Wlr(offer),
@@ -477,8 +583,18 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for State {
                         });
                     }
                     state.emit_impulse();
-                } else {
-                    state.current = None;
+                }
+                if let Some(old) = prev {
+                    old.offer.destroy_proxy();
+                }
+            }
+            zwlr_data_control_device_v1::Event::PrimarySelection { id } => {
+                if let Some(offer) = id {
+                    if let Some(info) = state.pending_offers.remove(&offer.id()) {
+                        info.offer.destroy_proxy();
+                    } else {
+                        offer.destroy();
+                    }
                 }
             }
             zwlr_data_control_device_v1::Event::Finished => {}
@@ -494,16 +610,16 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for State {
 impl Dispatch<ExtDataControlOfferV1, ()> for State {
     fn event(
         state: &mut Self,
-        _: &ExtDataControlOfferV1,
+        offer: &ExtDataControlOfferV1,
         event: ext_data_control_offer_v1::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let ext_data_control_offer_v1::Event::Offer { mime_type } = event {
-            if let Some(pending) = state.pending.as_mut() {
-                pending.mimes.push(mime_type);
-            }
+        if let ext_data_control_offer_v1::Event::Offer { mime_type } = event
+            && let Some(pending) = state.pending_offers.get_mut(&offer.id())
+        {
+            pending.mimes.push(mime_type);
         }
     }
 }
@@ -511,16 +627,16 @@ impl Dispatch<ExtDataControlOfferV1, ()> for State {
 impl Dispatch<ZwlrDataControlOfferV1, ()> for State {
     fn event(
         state: &mut Self,
-        _: &ZwlrDataControlOfferV1,
+        offer: &ZwlrDataControlOfferV1,
         event: zwlr_data_control_offer_v1::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwlr_data_control_offer_v1::Event::Offer { mime_type } = event {
-            if let Some(pending) = state.pending.as_mut() {
-                pending.mimes.push(mime_type);
-            }
+        if let zwlr_data_control_offer_v1::Event::Offer { mime_type } = event
+            && let Some(pending) = state.pending_offers.get_mut(&offer.id())
+        {
+            pending.mimes.push(mime_type);
         }
     }
 }
@@ -528,7 +644,7 @@ impl Dispatch<ZwlrDataControlOfferV1, ()> for State {
 impl Dispatch<ExtDataControlSourceV1, ()> for State {
     fn event(
         state: &mut Self,
-        _: &ExtDataControlSourceV1,
+        source: &ExtDataControlSourceV1,
         event: ext_data_control_source_v1::Event,
         _: &(),
         _: &Connection,
@@ -543,6 +659,7 @@ impl Dispatch<ExtDataControlSourceV1, ()> for State {
             }
             ext_data_control_source_v1::Event::Cancelled => {
                 state.serving = None;
+                source.destroy();
             }
             _ => {}
         }
@@ -552,7 +669,7 @@ impl Dispatch<ExtDataControlSourceV1, ()> for State {
 impl Dispatch<ZwlrDataControlSourceV1, ()> for State {
     fn event(
         state: &mut Self,
-        _: &ZwlrDataControlSourceV1,
+        source: &ZwlrDataControlSourceV1,
         event: zwlr_data_control_source_v1::Event,
         _: &(),
         _: &Connection,
@@ -567,6 +684,7 @@ impl Dispatch<ZwlrDataControlSourceV1, ()> for State {
             }
             zwlr_data_control_source_v1::Event::Cancelled => {
                 state.serving = None;
+                source.destroy();
             }
             _ => {}
         }

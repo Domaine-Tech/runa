@@ -88,10 +88,7 @@ async fn listen_activated(
             item = activated.next() => {
                 match item {
                     Some(_activated) => {
-                        let impulse = ClipboardImpulse {
-                            sequence_hint: None,
-                            immediate: true,
-                        };
+                        let impulse = ClipboardImpulse::immediate();
                         if let Err(err) = impulse_tx.try_send(impulse) {
                             debug!(?err, "impulsion portail non envoyée");
                         } else {

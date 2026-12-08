@@ -1,21 +1,99 @@
-//! Auto-update (S5) — endpoint GitHub Releases / latest.json uniquement.
+//! Auto-update (S5+) — endpoint GitHub Releases / latest.json uniquement.
 //! Aucun texte utilisateur / presse-papiers n’est envoyé.
-//! Jamais d’install / restart sans confirmation ; garde si inférence active.
+//! Jamais d’install / restart sans action utilisateur ; arrêt propre du trigger avant restart.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use parking_lot::RwLock as SyncRwLock;
+use shared_types::{RunaError, UpdateStatus};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_updater::UpdaterExt;
+use tokio::sync::broadcast;
 use tracing::{info, warn};
 
+use crate::show_main_window;
 use crate::state::AppState;
 
-/// Check au démarrage : si MAJ dispo → dialogue (pas d’install silencieuse).
+pub const RELEASE_PAGE_URL: &str = "https://github.com/Domaine-Tech/runa/releases/latest";
+const STARTUP_DELAY_SECS: u64 = 5;
+const CHECK_TIMEOUT_SECS: u64 = 15;
+const PROGRESS_THROTTLE_MS: u64 = 120;
+
+/// État centralisé + diffuseur d'événements pour le système de mise à jour.
+#[derive(Clone)]
+pub struct UpdaterHub {
+    busy: Arc<AtomicBool>,
+    status: Arc<SyncRwLock<UpdateStatus>>,
+    tx: broadcast::Sender<UpdateStatus>,
+}
+
+impl Default for UpdaterHub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UpdaterHub {
+    pub fn new() -> Self {
+        let (tx, _) = broadcast::channel(32);
+        Self {
+            busy: Arc::new(AtomicBool::new(false)),
+            status: Arc::new(SyncRwLock::new(UpdateStatus::Idle)),
+            tx,
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<UpdateStatus> {
+        self.tx.subscribe()
+    }
+
+    pub fn current_status(&self) -> UpdateStatus {
+        self.status.read().clone()
+    }
+
+    pub fn set_status(&self, next: UpdateStatus) {
+        *self.status.write() = next.clone();
+        let _ = self.tx.send(next);
+    }
+
+    pub fn try_acquire_busy(&self) -> Option<BusyGuard> {
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            Some(BusyGuard {
+                flag: Arc::clone(&self.busy),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+pub struct BusyGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Check non-bloquant au démarrage : attend 5 s puis publie `Available` dans l'UI (zéro modal).
 pub fn spawn_startup_check(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        match offer_update_if_available(&app, false).await {
-            Ok(UpdateOffer::None) => info!("pas de mise à jour (startup check)"),
-            Ok(UpdateOffer::Deferred { version }) => {
-                info!(%version, "MAJ reportée au démarrage");
+        tokio::time::sleep(Duration::from_secs(STARTUP_DELAY_SECS)).await;
+        match check_for_update_inner(&app, false).await {
+            Ok(UpdateStatus::Available { version, .. }) => {
+                info!(%version, "mise à jour disponible (startup check)");
+            }
+            Ok(_) => {
+                info!("pas de mise à jour (startup check)");
             }
             Err(err) => {
                 warn!(error = %err, "check MAJ au démarrage échoué — app continue");
@@ -24,110 +102,270 @@ pub fn spawn_startup_check(app: AppHandle) {
     });
 }
 
-/// Tray : vérifier, confirmer, éventuellement installer.
+/// Tray : vérifie en arrière-plan et ouvre la fenêtre principale si MAJ dispo (ou dialogue si cachée).
 pub fn spawn_tray_check(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        match offer_update_if_available(&app, true).await {
-            Ok(UpdateOffer::None) => {
-                let _ = app
-                    .dialog()
-                    .message("Runa est à jour.")
-                    .title("Mise à jour")
-                    .kind(MessageDialogKind::Info)
-                    .blocking_show();
+        let main_visible = app
+            .get_webview_window("main")
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
+
+        match check_for_update_inner(&app, true).await {
+            Ok(UpdateStatus::Available { .. }) => {
+                show_main_window(&app);
             }
-            Ok(UpdateOffer::Deferred { version }) => {
-                info!(%version, "MAJ reportée (tray)");
+            Ok(UpdateStatus::UpToDate { current_version }) => {
+                if !main_visible {
+                    let app_dlg = app.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = app_dlg
+                            .dialog()
+                            .message(format!("Runa v{current_version} est déjà à jour."))
+                            .title("Mise à jour")
+                            .kind(MessageDialogKind::Info)
+                            .blocking_show();
+                    })
+                    .await;
+                }
             }
+            Ok(_) => {}
             Err(err) => {
-                warn!(error = %err, "vérification / installation MAJ échouée");
-                let _ = app
-                    .dialog()
-                    .message(format!(
-                        "Impossible de vérifier ou installer la mise à jour.\n{err}"
-                    ))
-                    .title("Mise à jour")
-                    .kind(MessageDialogKind::Error)
-                    .blocking_show();
+                warn!(error = %err, "vérification MAJ tray échouée");
+                if !main_visible {
+                    let app_dlg = app.clone();
+                    let msg = format!(
+                        "Impossible de vérifier la mise à jour.\n{err}\n\nVous pouvez consulter {RELEASE_PAGE_URL}"
+                    );
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = app_dlg
+                            .dialog()
+                            .message(msg)
+                            .title("Mise à jour")
+                            .kind(MessageDialogKind::Error)
+                            .blocking_show();
+                    })
+                    .await;
+                }
             }
         }
     });
 }
 
-enum UpdateOffer {
-    None,
-    Deferred { version: String },
+pub async fn check_for_update_inner(
+    app: &AppHandle,
+    surface_errors: bool,
+) -> Result<UpdateStatus, RunaError> {
+    let hub = app
+        .try_state::<AppState>()
+        .map(|s| s.updater.clone())
+        .ok_or_else(|| RunaError::Internal {
+            message: "AppState indisponible".into(),
+        })?;
+
+    let Some(_guard) = hub.try_acquire_busy() else {
+        return Ok(hub.current_status());
+    };
+
+    hub.set_status(UpdateStatus::Checking);
+    let current_version = app.package_info().version.to_string();
+
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(err) => {
+            let msg = format!("plugin updater indisponible : {err}");
+            if surface_errors {
+                hub.set_status(UpdateStatus::Error {
+                    message: msg.clone(),
+                    release_url: RELEASE_PAGE_URL.into(),
+                });
+            } else {
+                hub.set_status(UpdateStatus::Idle);
+            }
+            return Err(RunaError::Internal { message: msg });
+        }
+    };
+
+    let check_res = tokio::time::timeout(
+        Duration::from_secs(CHECK_TIMEOUT_SECS),
+        updater.check(),
+    )
+    .await;
+
+    match check_res {
+        Ok(Ok(Some(update))) => {
+            let status = UpdateStatus::Available {
+                current_version,
+                version: update.version,
+                notes: update.body,
+                pub_date: update.date.map(|d| d.to_string()),
+                release_url: RELEASE_PAGE_URL.into(),
+            };
+            hub.set_status(status.clone());
+            Ok(status)
+        }
+        Ok(Ok(None)) => {
+            let status = UpdateStatus::UpToDate { current_version };
+            hub.set_status(status.clone());
+            Ok(status)
+        }
+        Ok(Err(err)) => {
+            let msg = format!("vérification impossible : {err}");
+            if surface_errors {
+                hub.set_status(UpdateStatus::Error {
+                    message: msg.clone(),
+                    release_url: RELEASE_PAGE_URL.into(),
+                });
+            } else {
+                hub.set_status(UpdateStatus::Idle);
+            }
+            Err(RunaError::Internal { message: msg })
+        }
+        Err(_) => {
+            let msg = "délai dépassé lors de la vérification des mises à jour".to_string();
+            if surface_errors {
+                hub.set_status(UpdateStatus::Error {
+                    message: msg.clone(),
+                    release_url: RELEASE_PAGE_URL.into(),
+                });
+            } else {
+                hub.set_status(UpdateStatus::Idle);
+            }
+            Err(RunaError::Internal { message: msg })
+        }
+    }
 }
 
-async fn offer_update_if_available(
-    app: &AppHandle,
-    _from_tray: bool,
-) -> Result<UpdateOffer, String> {
-    let updater = app.updater().map_err(|e| format!("plugin updater: {e}"))?;
-    let Some(update) = updater.check().await.map_err(|e| format!("check: {e}"))? else {
-        return Ok(UpdateOffer::None);
+pub async fn install_update_inner(app: &AppHandle) -> Result<(), RunaError> {
+    let hub = app
+        .try_state::<AppState>()
+        .map(|s| s.updater.clone())
+        .ok_or_else(|| RunaError::Internal {
+            message: "AppState indisponible".into(),
+        })?;
+
+    let Some(_guard) = hub.try_acquire_busy() else {
+        return Err(RunaError::Internal {
+            message: "une opération de mise à jour est déjà en cours".into(),
+        });
+    };
+
+    let current_version = app.package_info().version.to_string();
+
+    if inference_busy(app)
+        && let Some(state) = app.try_state::<AppState>()
+        && let Err(err) = state.ai.cancel().await
+    {
+        warn!(?err, "annulation inférence avant MAJ échouée");
+    }
+
+    let updater = app.updater().map_err(|e| {
+        let msg = format!("plugin updater indisponible : {e}");
+        hub.set_status(UpdateStatus::Error {
+            message: msg.clone(),
+            release_url: RELEASE_PAGE_URL.into(),
+        });
+        RunaError::Internal { message: msg }
+    })?;
+
+    let check_res = tokio::time::timeout(
+        Duration::from_secs(CHECK_TIMEOUT_SECS),
+        updater.check(),
+    )
+    .await;
+
+    let update = match check_res {
+        Ok(Ok(Some(u))) => u,
+        Ok(Ok(None)) => {
+            hub.set_status(UpdateStatus::UpToDate { current_version });
+            return Ok(());
+        }
+        Ok(Err(err)) => {
+            let msg = format!("échec récupération mise à jour : {err}");
+            hub.set_status(UpdateStatus::Error {
+                message: msg.clone(),
+                release_url: RELEASE_PAGE_URL.into(),
+            });
+            return Err(RunaError::Internal { message: msg });
+        }
+        Err(_) => {
+            let msg = "délai dépassé avant téléchargement de la mise à jour".to_string();
+            hub.set_status(UpdateStatus::Error {
+                message: msg.clone(),
+                release_url: RELEASE_PAGE_URL.into(),
+            });
+            return Err(RunaError::Internal { message: msg });
+        }
     };
 
     let version = update.version.clone();
-    let confirmed = app
-        .dialog()
-        .message(format!(
-            "Une nouvelle version est disponible : {version}\n\nInstaller maintenant ?\n(L’application redémarrera.)"
-        ))
-        .title("Mise à jour Runa")
-        .kind(MessageDialogKind::Info)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Installer".into(),
-            "Plus tard".into(),
-        ))
-        .blocking_show();
-
-    if !confirmed {
-        return Ok(UpdateOffer::Deferred { version });
-    }
-
-    if inference_busy(app) {
-        let interrupt = app
-            .dialog()
-            .message(
-                "Une correction ou traduction est en cours.\n\n\
-                 Mettre à jour maintenant annulera cette tâche et redémarrera Runa.",
-            )
-            .title("Travail en cours")
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "Mettre à jour".into(),
-                "Annuler".into(),
-            ))
-            .blocking_show();
-        if !interrupt {
-            return Ok(UpdateOffer::Deferred { version });
-        }
-        if let Some(state) = app.try_state::<AppState>()
-            && let Err(err) = state.ai.cancel().await
-        {
-            warn!(?err, "annulation inférence avant MAJ échouée");
-        }
-    }
-
     info!(%version, "téléchargement mise à jour");
-    update
+    hub.set_status(UpdateStatus::Downloading {
+        version: version.clone(),
+        downloaded_bytes: 0,
+        total_bytes: None,
+    });
+
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let last_emit = Arc::new(SyncRwLock::new(
+        Instant::now() - Duration::from_millis(PROGRESS_THROTTLE_MS),
+    ));
+    let hub_chunk = hub.clone();
+    let version_chunk = version.clone();
+    let hub_finish = hub.clone();
+    let version_finish = version.clone();
+
+    let res = update
         .download_and_install(
-            |_chunk_len, _content_len| {},
-            || {
+            move |chunk_len, content_len| {
+                let total_got =
+                    downloaded.fetch_add(chunk_len as u64, Ordering::Relaxed) + chunk_len as u64;
+                let should_emit = {
+                    let mut last = last_emit.write();
+                    if last.elapsed() >= Duration::from_millis(PROGRESS_THROTTLE_MS)
+                        || content_len.is_some_and(|t| total_got >= t)
+                    {
+                        *last = Instant::now();
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_emit {
+                    hub_chunk.set_status(UpdateStatus::Downloading {
+                        version: version_chunk.clone(),
+                        downloaded_bytes: total_got,
+                        total_bytes: content_len,
+                    });
+                }
+            },
+            move || {
                 info!("téléchargement MAJ terminé — installation");
+                hub_finish.set_status(UpdateStatus::Installing {
+                    version: version_finish.clone(),
+                });
             },
         )
-        .await
-        .map_err(|e| format!("download_and_install: {e}"))?;
+        .await;
+
+    if let Err(err) = res {
+        let msg = format!("installation échouée : {err}");
+        hub.set_status(UpdateStatus::Error {
+            message: msg.clone(),
+            release_url: RELEASE_PAGE_URL.into(),
+        });
+        return Err(RunaError::Internal { message: msg });
+    }
+
+    if let Some(state) = app.try_state::<AppState>()
+        && let Err(err) = state.trigger.stop().await
+    {
+        warn!(?err, "arrêt trigger engine avant restart échoué");
+    }
 
     info!(%version, "mise à jour installée — redémarrage");
     app.restart();
-    // `restart` ne revient en principe pas ; repli pour le type.
     #[allow(unreachable_code)]
-    {
-        Ok(UpdateOffer::Deferred { version })
-    }
+    Ok(())
 }
 
 fn inference_busy(app: &AppHandle) -> bool {
@@ -141,6 +379,8 @@ fn inference_busy(app: &AppHandle) -> bool {
 mod tests {
     use std::fs;
     use std::path::PathBuf;
+
+    use super::*;
 
     fn tauri_conf_path() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json")
@@ -172,7 +412,6 @@ mod tests {
             "pubkey updater ne doit pas être vide"
         );
 
-        // La clé doit être au format base64 minisign (commence par 'dW50cnVzdGVk')
         assert!(
             pubkey.starts_with("dW50cnVzdGVk"),
             "pubkey minisign doit commencer par le préfixe base64 de 'untrusted comment'"
@@ -197,6 +436,12 @@ mod tests {
                 "endpoint updater doit cibler latest.json: {ep_str}"
             );
         }
+
+        assert_eq!(
+            conf["plugins"]["updater"]["windows"]["installMode"].as_str(),
+            Some("passive"),
+            "installMode Windows doit être 'passive'"
+        );
     }
 
     #[test]
@@ -224,5 +469,31 @@ mod tests {
             has_dialog_perm,
             "capabilities/default.json doit contenir 'dialog:default'"
         );
+    }
+
+    #[test]
+    fn test_updater_hub_state_and_busy_guard() {
+        let hub = UpdaterHub::new();
+        let mut rx = hub.subscribe();
+        assert_eq!(hub.current_status(), UpdateStatus::Idle);
+
+        {
+            let guard = hub.try_acquire_busy();
+            assert!(guard.is_some());
+            assert!(hub.try_acquire_busy().is_none(), "double verrou refusé");
+        }
+        assert!(hub.try_acquire_busy().is_some(), "verrou libéré après drop");
+
+        hub.set_status(UpdateStatus::Checking);
+        assert_eq!(hub.current_status(), UpdateStatus::Checking);
+        assert_eq!(rx.try_recv().unwrap(), UpdateStatus::Checking);
+
+        hub.set_status(UpdateStatus::UpToDate {
+            current_version: "1.0.4".into(),
+        });
+        assert!(matches!(
+            hub.current_status(),
+            UpdateStatus::UpToDate { .. }
+        ));
     }
 }

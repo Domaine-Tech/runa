@@ -68,9 +68,15 @@ fn run_loop(
     for path in &devices {
         match evdev::Device::open(path) {
             Ok(d) => {
-                // Ne garder que les devices EV_KEY (claviers) — ignorer souris / touchpad / etc.
-                if !d.supported_events().contains(evdev::EventType::KEY) {
-                    debug!(path = %path.display(), "evdev: pas EV_KEY, ignoré");
+                // Ne garder que les claviers disposant de C et Ctrl — ignorer souris / boutons / touchpads.
+                let is_keyboard = d.supported_events().contains(evdev::EventType::KEY)
+                    && d.supported_keys().is_some_and(|keys| {
+                        keys.contains(evdev::Key::KEY_C)
+                            && (keys.contains(evdev::Key::KEY_LEFTCTRL)
+                                || keys.contains(evdev::Key::KEY_RIGHTCTRL))
+                    });
+                if !is_keyboard {
+                    debug!(path = %path.display(), "evdev: pas un clavier complet, ignoré");
                     continue;
                 }
                 // O_NONBLOCK via libc — Device 0.12 n'expose pas set_nonblocking.
@@ -112,6 +118,12 @@ fn run_loop(
 
     let mut ctrl_left = false;
     let mut ctrl_right = false;
+    let mut shift_left = false;
+    let mut shift_right = false;
+    let mut alt_left = false;
+    let mut alt_right = false;
+    let mut meta_left = false;
+    let mut meta_right = false;
 
     while !stop.load(Ordering::SeqCst) {
         let mut progressed = false;
@@ -129,11 +141,35 @@ fn run_loop(
                                 evdev::Key::KEY_RIGHTCTRL => {
                                     ctrl_right = value != 0;
                                 }
-                                evdev::Key::KEY_C if value == 1 && (ctrl_left || ctrl_right) => {
-                                    let impulse = ClipboardImpulse {
-                                        sequence_hint: None,
-                                        immediate: false,
-                                    };
+                                evdev::Key::KEY_LEFTSHIFT => {
+                                    shift_left = value != 0;
+                                }
+                                evdev::Key::KEY_RIGHTSHIFT => {
+                                    shift_right = value != 0;
+                                }
+                                evdev::Key::KEY_LEFTALT => {
+                                    alt_left = value != 0;
+                                }
+                                evdev::Key::KEY_RIGHTALT => {
+                                    alt_right = value != 0;
+                                }
+                                evdev::Key::KEY_LEFTMETA => {
+                                    meta_left = value != 0;
+                                }
+                                evdev::Key::KEY_RIGHTMETA => {
+                                    meta_right = value != 0;
+                                }
+                                evdev::Key::KEY_C
+                                    if value == 1
+                                        && (ctrl_left || ctrl_right)
+                                        && !(shift_left
+                                            || shift_right
+                                            || alt_left
+                                            || alt_right
+                                            || meta_left
+                                            || meta_right) =>
+                                {
+                                    let impulse = ClipboardImpulse::keyboard_ctrl_c(None);
                                     if let Err(err) = impulse_tx.try_send(impulse) {
                                         debug!(?err, "impulsion evdev non envoyée");
                                     } else {

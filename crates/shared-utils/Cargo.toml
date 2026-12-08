@@ -8,6 +8,7 @@ description = "Utilitaires centralisés Runa (séquence, diff, hash, logging, co
 [dependencies]
 shared-types = { workspace = true }
 blake3 = { workspace = true }
+sha2 = { workspace = true }
 similar = { workspace = true }
 whatlang = { workspace = true }
 tracing = { workspace = true }

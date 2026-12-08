@@ -1,5 +1,7 @@
 # Standards de code — Runa
 
+> **TL;DR** : Types uniquement dans `shared-types`, utils dans `shared-utils`, `RunaError` seul (zéro `.unwrap()`/`.expect()` hors tests), traits sans suffixe `Trait`, bindings TS générés par `tauri-specta` sans `any`, Tokio hors décodage LLM.
+
 Règles strictes du dépôt. Tout écart doit être justifié en revue et, de préférence, corrigé plutôt que documenté comme exception.
 
 ## 1. Architecture et DRY
@@ -13,9 +15,7 @@ Règles strictes du dépôt. Tout écart doit être justifié en revue et, de pr
 ## 2. Typage Rust ↔ TypeScript
 
 - Tous les types IPC dérivent `Serialize`, `Deserialize`, `Clone`, `Debug`, `specta::Type`.
-- Génération via `tauri-specta` vers `apps/desktop/src/lib/bindings.ts`.
-- Interdiction d’interfaces TypeScript manuelles qui dupliquent les **commandes** IPC.
-- **Exception événements** : tant que les payloads d’événements (`TriggerEvent`, `InferenceEvent`, `ModelDownloadEvent`) ne sont pas exportés dans `bindings.ts`, le front peut les re-déclarer dans `src/lib/events.ts` en miroir strict de `shared-types` (pas de champs inventés).
+- Génération via `tauri-specta` vers `apps/desktop/src/lib/bindings.ts` (commandes et événements IPC centralisés).
 - Interdiction de `any` / `unknown` non affiné dans le frontend applicatif.
 - `tsconfig` : `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`.
 

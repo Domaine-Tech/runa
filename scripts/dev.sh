@@ -13,6 +13,7 @@ DESKTOP="$ROOT/apps/desktop"
 MODE="watch"
 DEBOUNCE_SEC=1
 NO_LLAMA=0
+NO_VULKAN=0
 
 log() { printf '\033[1;34m[runa-dev]\033[0m %s\n' "$*"; }
 err() { printf '\033[1;31m[runa-dev]\033[0m %s\n' "$*" >&2; }
@@ -21,8 +22,9 @@ usage() {
   cat <<'EOF'
 Usage: ./scripts/dev.sh [options]
 
-  (défaut)     npm run tauri dev --features llama + watch des crates Rust
+  (défaut)     npm run tauri dev --features llama (ou llama-vulkan si Vulkan détecté)
   --no-llama   Désactive la feature llama (stub IA)
+  --no-vulkan  Force CPU seul sans Vulkan
   --frontend   Vite seul (HMR frontend)
   --once       Lance tauri/vite une fois, sans watch externe
   -h, --help   Aide
@@ -34,6 +36,7 @@ for arg in "$@"; do
     --frontend) MODE="frontend" ;;
     --once) MODE="once" ;;
     --no-llama) NO_LLAMA=1 ;;
+    --no-vulkan) NO_VULKAN=1 ;;
     -h|--help) usage; exit 0 ;;
     *) err "option inconnue: $arg"; usage; exit 1 ;;
   esac
@@ -50,13 +53,23 @@ ensure_deps() {
   fi
 }
 
+resolve_llama_feature() {
+  if [[ "$NO_VULKAN" -eq 0 ]] && command -v pkg-config >/dev/null 2>&1 && pkg-config --exists vulkan && command -v glslc >/dev/null 2>&1; then
+    printf '%s' "llama-vulkan"
+  else
+    printf '%s' "llama"
+  fi
+}
+
 run_tauri() {
   if [[ "$NO_LLAMA" -eq 1 ]]; then
     log "feature llama désactivée (stub IA)"
     (cd "$DESKTOP" && npm run tauri -- dev)
   else
-    log "feature llama active (CMake / toolchain C++ requis)"
-    (cd "$DESKTOP" && npm run tauri -- dev --features llama)
+    local feat
+    feat="$(resolve_llama_feature)"
+    log "feature $feat active (CMake / toolchain C++ requis)"
+    (cd "$DESKTOP" && npm run tauri -- dev --features "$feat")
   fi
 }
 
@@ -65,7 +78,9 @@ tauri_watch_cmd() {
   if [[ "$NO_LLAMA" -eq 1 ]]; then
     printf '%s' "cd apps/desktop && npm run tauri -- dev"
   else
-    printf '%s' "cd apps/desktop && npm run tauri -- dev --features llama"
+    local feat
+    feat="$(resolve_llama_feature)"
+    printf '%s' "cd apps/desktop && npm run tauri -- dev --features $feat"
   fi
 }
 

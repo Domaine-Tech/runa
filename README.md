@@ -57,7 +57,7 @@ Voir [`docs/COMMANDS.md`](docs/COMMANDS.md).
 ./scripts/dev.sh
 ```
 
-Règles agents / architecture : [`docs/ai/RULES.md`](docs/ai/RULES.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · sprints [`docs/product/SPRINTS.md`](docs/product/SPRINTS.md).
+Harnais agents / architecture : [`AGENTS.md`](AGENTS.md) · [`docs/CODEBASE_MAP.md`](docs/CODEBASE_MAP.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · sprints [`docs/product/SPRINTS.md`](docs/product/SPRINTS.md).
 
 ## Licence
 

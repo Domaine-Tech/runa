@@ -10,8 +10,9 @@ use ai_engine::create_ai_engine;
 use parking_lot::RwLock as SyncRwLock;
 use platform_engine::{create_platform_stack, create_trigger_engine};
 use shared_types::{
-    AppConfig, HistoryEntry, HistoryMode, InferenceEvent, ModelDownloadEvent, ScreenPoint,
-    TriggerEvent, WindowToken,
+    AiRuntimeInfo, AppConfig, HistoryEntry, HistoryMode, InferenceEvent, InferenceMetrics,
+    ModelDownloadEvent, ModelProfileId, ModelProfileInfo, ScreenPoint, TriggerEvent,
+    TriggerRuntimeInfo, UpdateStatus, WindowToken,
 };
 use shared_utils::{init_tracing, load_config};
 use tauri::{
@@ -24,13 +25,17 @@ use tauri_specta::{Builder as SpectaBuilder, collect_commands};
 use tracing::{error, info, warn};
 
 use crate::commands::{
-    apply_autostart, apply_replacement, cancel_inference, clear_history, copy_text, correct,
-    delete_custom_tone, dismiss, download_model, get_config, get_history, has_replace_origin,
-    save_custom_tone, save_history_entry, set_ai_gpu_layers, set_history_config,
-    set_inline_replace_mode, set_launch_at_login, set_ui_theme, translate, word_diff_cmd,
+    apply_autostart, apply_replacement, cancel_inference, check_for_update, clear_history,
+    copy_text, correct, delete_custom_tone, dismiss, download_model, download_model_profile,
+    get_ai_runtime_info, get_config, get_history, get_trigger_runtime_info, get_update_status,
+    has_replace_origin, install_update, list_model_profiles, save_custom_tone, save_history_entry,
+    select_model_profile, set_ai_gpu_layers, set_ai_preferences, set_history_config,
+    set_inline_replace_mode, set_launch_at_login, set_trigger_window_ms, set_ui_theme, translate,
+    word_diff_cmd,
 };
 use crate::model_download::ModelDownloadHub;
 use crate::state::AppState;
+use crate::updater::UpdaterHub;
 
 #[cfg(debug_assertions)]
 use specta_typescript::{BigIntExportBehavior, Typescript};
@@ -38,16 +43,11 @@ use specta_typescript::{BigIntExportBehavior, Typescript};
 const EVENT_TRIGGER: &str = "trigger_fired";
 const EVENT_INFERENCE: &str = "inference";
 const EVENT_MODEL_DOWNLOAD: &str = "model_download";
+const EVENT_UPDATE_STATUS: &str = "update_status";
+const TRAY_ID: &str = "main-tray";
 
-pub fn run() {
-    let _ = init_tracing("info,runa_desktop=debug");
-
-    let config = load_config().unwrap_or_else(|err| {
-        warn!(?err, "config absente ou invalide — défauts");
-        AppConfig::default()
-    });
-
-    let specta = SpectaBuilder::<tauri::Wry>::new()
+fn build_specta() -> SpectaBuilder<tauri::Wry> {
+    SpectaBuilder::<tauri::Wry>::new()
         .commands(collect_commands![
             correct,
             translate,
@@ -61,6 +61,11 @@ pub fn run() {
             word_diff_cmd,
             has_replace_origin,
             download_model,
+            download_model_profile,
+            list_model_profiles,
+            select_model_profile,
+            get_ai_runtime_info,
+            set_ai_preferences,
             set_ai_gpu_layers,
             set_inline_replace_mode,
             save_custom_tone,
@@ -69,48 +74,76 @@ pub fn run() {
             clear_history,
             save_history_entry,
             set_history_config,
+            get_update_status,
+            check_for_update,
+            install_update,
+            get_trigger_runtime_info,
+            set_trigger_window_ms,
         ])
         .typ::<TriggerEvent>()
+        .typ::<TriggerRuntimeInfo>()
+        .typ::<UpdateStatus>()
         .typ::<InferenceEvent>()
+        .typ::<InferenceMetrics>()
         .typ::<ModelDownloadEvent>()
+        .typ::<ModelProfileId>()
+        .typ::<ModelProfileInfo>()
+        .typ::<AiRuntimeInfo>()
         .typ::<WindowToken>()
         .typ::<ScreenPoint>()
         .typ::<HistoryEntry>()
-        .typ::<HistoryMode>();
+        .typ::<HistoryMode>()
+}
+
+#[cfg(debug_assertions)]
+pub fn export_bindings_to_default_path() -> Result<(), String> {
+    let bindings_path =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src/lib/bindings.ts");
+    let tmp_path = bindings_path.with_extension("ts.tmp");
+    let specta = build_specta();
+    if let Err(err) = specta.export(
+        Typescript::default()
+            .header("// Généré par tauri-specta — ne pas éditer à la main\n")
+            .bigint(BigIntExportBehavior::Number),
+        &tmp_path,
+    ) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("export specta bindings échoué: {err}"));
+    }
+    match std::fs::metadata(&tmp_path) {
+        Ok(meta) if meta.len() > 0 => {
+            if let Err(err) = std::fs::rename(&tmp_path, &bindings_path) {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(format!("rename bindings.tmp échoué: {err}"));
+            }
+            info!(path = %bindings_path.display(), "bindings specta exportés");
+            Ok(())
+        }
+        Ok(_) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            Err("export specta vide".into())
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            Err(format!("métadonnées bindings.tmp illisibles: {err}"))
+        }
+    }
+}
+
+pub fn run() {
+    let _ = init_tracing("info,runa_desktop=debug");
+
+    let config = load_config().unwrap_or_else(|err| {
+        warn!(?err, "config absente ou invalide — défauts");
+        AppConfig::default()
+    });
+
+    let specta = build_specta();
 
     #[cfg(debug_assertions)]
     {
-        let bindings_path =
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src/lib/bindings.ts");
-        let tmp_path = bindings_path.with_extension("ts.tmp");
-        match specta.export(
-            Typescript::default()
-                .header("// Généré par tauri-specta — ne pas éditer à la main\n")
-                .bigint(BigIntExportBehavior::Number),
-            &tmp_path,
-        ) {
-            Ok(()) => match std::fs::metadata(&tmp_path) {
-                Ok(meta) if meta.len() > 0 => {
-                    if let Err(err) = std::fs::rename(&tmp_path, &bindings_path) {
-                        warn!(?err, "rename bindings.tmp échoué");
-                        let _ = std::fs::remove_file(&tmp_path);
-                    } else {
-                        info!(path = %bindings_path.display(), "bindings specta exportés");
-                    }
-                }
-                Ok(_) => {
-                    warn!("export specta vide — conservation des bindings existants");
-                    let _ = std::fs::remove_file(&tmp_path);
-                }
-                Err(err) => {
-                    warn!(?err, "métadonnées bindings.tmp illisibles");
-                    let _ = std::fs::remove_file(&tmp_path);
-                }
-            },
-            Err(err) => {
-                warn!(?err, "export specta bindings échoué");
-                let _ = std::fs::remove_file(&tmp_path);
-            }
+        if let Err(err) = export_bindings_to_default_path() {
+            warn!("{err}");
         }
     }
 
@@ -125,6 +158,7 @@ pub fn run() {
     let trigger = create_trigger_engine(Arc::clone(&stack), config.clone());
     let ai_config = Arc::new(SyncRwLock::new(config.ai.clone()));
     let model_download = ModelDownloadHub::new();
+    let updater_hub = UpdaterHub::new();
 
     #[cfg(feature = "llama")]
     let ai = match ai_engine::create_llama_engine(Arc::clone(&ai_config)) {
@@ -145,11 +179,13 @@ pub fn run() {
         Arc::clone(&trigger),
         Arc::clone(&ai),
         model_download,
+        updater_hub,
     );
 
     let trigger_for_setup = Arc::clone(&trigger);
     let ai_for_setup = Arc::clone(&ai);
     let download_rx = state.model_download.subscribe();
+    let updates_rx = state.updater.subscribe();
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -166,6 +202,7 @@ pub fn run() {
                 trigger_for_setup.subscribe(),
                 ai_for_setup.subscribe(),
                 download_rx,
+                updates_rx,
             );
 
             if let Err(err) = tauri::async_runtime::block_on(trigger_for_setup.start()) {
@@ -230,6 +267,7 @@ fn spawn_event_bridges(
     mut triggers: tokio::sync::broadcast::Receiver<TriggerEvent>,
     mut inference: tokio::sync::broadcast::Receiver<InferenceEvent>,
     mut downloads: tokio::sync::broadcast::Receiver<ModelDownloadEvent>,
+    mut updates: tokio::sync::broadcast::Receiver<UpdateStatus>,
 ) {
     let app_trigger = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -238,7 +276,7 @@ fn spawn_event_bridges(
                 Ok(event) => {
                     let bridge_at = Instant::now();
                     let text_len = event.clipboard_text.len();
-                    let is_preview = text_len == 0;
+                    let is_preview = event.is_preview;
                     info!(
                         text_len,
                         sequence_ms = event.sequence_ms,
@@ -272,6 +310,9 @@ fn spawn_event_bridges(
                                     warn!(?err, "set_focus popup échoué");
                                 }
                                 let _ = window.set_always_on_top(true);
+                            } else if event.clipboard_text.trim().is_empty() {
+                                // Lecture finale vide : masquer la popup proprement.
+                                let _ = window.hide();
                             } else if event.caret.is_some() {
                                 // Hydraté : repositionner si caret dispo (capturé hors chemin show).
                                 position_popup_near_caret(&window, event.caret.as_ref());
@@ -307,23 +348,54 @@ fn spawn_event_bridges(
         }
     });
 
-    let app_dl = app;
+    let app_dl = app.clone();
     tauri::async_runtime::spawn(async move {
         loop {
             match downloads.recv().await {
                 Ok(event) => {
-                    if let ModelDownloadEvent::Done { ref path } = event
+                    if let ModelDownloadEvent::Done {
+                        ref path,
+                        profile_id,
+                    } = event
                         && let Some(state) = app_dl.try_state::<AppState>()
                     {
                         {
                             let mut ai = state.ai_config.write();
                             ai.model_path = path.clone();
+                            if let Some(p) = profile_id {
+                                ai.model_profile = p;
+                            }
                         }
                         if let Err(err) = state.persist_ai_from_mirror().await {
                             warn!(?err, "persistance model_path échouée");
                         }
                     }
                     let _ = app_dl.emit(EVENT_MODEL_DOWNLOAD, event);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    let app_up = app;
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match updates.recv().await {
+                Ok(status) => {
+                    if let Some(tray) = app_up.tray_by_id(TRAY_ID) {
+                        let tooltip = match &status {
+                            UpdateStatus::Available { version, .. } => {
+                                format!("Runa — mise à jour v{version} disponible")
+                            }
+                            UpdateStatus::Downloading { version, .. } => {
+                                format!("Runa — téléchargement v{version}…")
+                            }
+                            _ => "Runa".to_string(),
+                        };
+                        let _ = tray.set_tooltip(Some(tooltip));
+                    }
+                    let _ = app_up.emit(EVENT_UPDATE_STATUS, status);
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -373,7 +445,7 @@ fn position_popup_near_caret(window: &WebviewWindow, caret: Option<&ScreenPoint>
     }
 }
 
-fn show_main_window(app: &AppHandle) {
+pub(crate) fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.set_focus();
@@ -396,7 +468,7 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
     let icon = Image::from_bytes(include_bytes!("../icons/icon.png"))?;
 
-    let _tray = TrayIconBuilder::new()
+    let _tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .menu(&menu)
         .tooltip("Runa")

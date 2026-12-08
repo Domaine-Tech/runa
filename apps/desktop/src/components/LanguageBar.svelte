@@ -3,11 +3,19 @@
 
   interface Props {
     target: Language;
+    canRun?: boolean | undefined;
+    showShortcutHint?: boolean | undefined;
     onchange: (lang: Language) => void;
     onrun: () => void;
   }
 
-  let { target, onchange, onrun }: Props = $props();
+  let {
+    target,
+    canRun = true,
+    showShortcutHint = false,
+    onchange,
+    onrun,
+  }: Props = $props();
 
   const languages: { id: Language; label: string }[] = [
     { id: "auto", label: "Auto" },
@@ -36,9 +44,13 @@
   {/each}
   <button
     type="button"
-    class="ml-auto rounded-lg bg-runa-chip px-3 py-1 text-xs text-runa-text hover:bg-runa-chipHover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-runa-accent"
+    disabled={!canRun}
+    class="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-runa-chip px-3 py-1 text-xs text-runa-text transition-colors hover:bg-runa-chipHover disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-runa-accent"
     onclick={onrun}
   >
-    Traduire
+    <span>Traduire</span>
+    {#if showShortcutHint}
+      <kbd class="rounded bg-runa-panel/80 px-1 py-0.5 font-mono text-[9px] text-runa-muted">Ctrl+↵</kbd>
+    {/if}
   </button>
 </div>

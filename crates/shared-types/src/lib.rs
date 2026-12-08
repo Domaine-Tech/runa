@@ -11,6 +11,7 @@ pub mod language;
 pub mod model_download;
 pub mod requests;
 pub mod tone;
+pub mod updater;
 pub mod window;
 pub mod writing_context;
 
@@ -19,13 +20,14 @@ pub use config::{
 };
 pub use diff::{DiffKind, DiffSpan};
 pub use error::RunaError;
-pub use events::{IpcEvent, TriggerEvent};
+pub use events::{IpcEvent, TriggerEvent, TriggerRuntimeInfo};
 pub use geometry::ScreenPoint;
 pub use history::{HistoryConfig, HistoryEntry, HistoryMode};
-pub use inference::InferenceEvent;
+pub use inference::{InferenceEvent, InferenceMetrics};
 pub use language::Language;
-pub use model_download::ModelDownloadEvent;
+pub use model_download::{AiRuntimeInfo, ModelDownloadEvent, ModelProfileId, ModelProfileInfo};
 pub use requests::{ApplyReplacementRequest, CorrectRequest, TranslateRequest};
 pub use tone::Tone;
+pub use updater::UpdateStatus;
 pub use window::WindowToken;
 pub use writing_context::WritingContext;

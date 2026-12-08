@@ -115,12 +115,7 @@ async fn test_trigger_double_impulse_fires_event() {
     {
         let tx_guard = impulse_tx.read().await;
         let tx = tx_guard.as_ref().expect("tx available");
-        tx.send(ClipboardImpulse {
-            sequence_hint: None,
-            immediate: false,
-        })
-        .await
-        .unwrap();
+        tx.send(ClipboardImpulse::clipboard(None)).await.unwrap();
     }
 
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -128,12 +123,7 @@ async fn test_trigger_double_impulse_fires_event() {
     {
         let tx_guard = impulse_tx.read().await;
         let tx = tx_guard.as_ref().expect("tx available");
-        tx.send(ClipboardImpulse {
-            sequence_hint: None,
-            immediate: false,
-        })
-        .await
-        .unwrap();
+        tx.send(ClipboardImpulse::clipboard(None)).await.unwrap();
     }
 
     // Attendre l'événement hydraté (après la preview)
@@ -141,7 +131,7 @@ async fn test_trigger_double_impulse_fires_event() {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(600);
     while tokio::time::Instant::now() < deadline {
         if let Ok(event) = rx.try_recv()
-            && !event.clipboard_text.is_empty()
+            && !event.is_preview
         {
             hydrated_event = Some(event);
             break;
@@ -195,19 +185,14 @@ async fn test_immediate_portal_shortcut_fires_single_hit() {
     {
         let tx_guard = impulse_tx.read().await;
         let tx = tx_guard.as_ref().expect("tx available");
-        tx.send(ClipboardImpulse {
-            sequence_hint: None,
-            immediate: true,
-        })
-        .await
-        .unwrap();
+        tx.send(ClipboardImpulse::immediate()).await.unwrap();
     }
 
     let mut hydrated_event = None;
     let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
     while tokio::time::Instant::now() < deadline {
         if let Ok(event) = rx.try_recv()
-            && !event.clipboard_text.is_empty()
+            && !event.is_preview
         {
             hydrated_event = Some(event);
             break;
@@ -243,6 +228,15 @@ async fn test_focus_token_validity() {
     let focus = MockFocus {
         restored: Arc::new(AtomicBool::new(false)),
     };
-    assert!(focus.is_valid(&WindowToken::Windows { hwnd: 12345 }).await);
+    let win_tok = WindowToken::Windows { hwnd: 12345 };
+    let lin_tok = WindowToken::Linux {
+        pid: 4242,
+        window_id: Some(0x1200001),
+    };
+    assert!(focus.is_valid(&win_tok).await);
+    assert!(focus.is_foreground(&win_tok).await);
+    assert!(focus.is_valid(&lin_tok).await);
+    assert!(focus.is_foreground(&lin_tok).await);
     assert!(!focus.is_valid(&WindowToken::Unknown).await);
+    assert!(!focus.is_foreground(&WindowToken::Unknown).await);
 }

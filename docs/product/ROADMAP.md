@@ -1,5 +1,7 @@
 # Roadmap produit — Runa
 
+> **TL;DR** : Jalons de version `0.1.0` → `1.0.0` GA (Windows + Linux) livrés ; `1.1.0` (macOS S6) différé. Détail des tâches dans `SPRINTS.md`.
+
 **Objectif produit :** concurrent 100 % local de Reverso — daemon léger avec **deux surfaces** :
 1. **Popup rapide** après `Ctrl+C+C` (&lt; 400 ms), près du texte sélectionné, actions rapides + remplacement 1 clic.
 2. **Fenêtre principale** (clic tray / app en tâche de fond) : saisie libre, correction / reformulation / traduction, copier / coller.

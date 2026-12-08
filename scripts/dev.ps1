@@ -1,4 +1,4 @@
-# Lance Runa en mode développement avec watch + relance automatique.
+﻿# Lance Runa en mode développement avec watch + relance automatique.
 # Usage:
 #   .\scripts\dev.ps1              # tauri dev + feature llama (défaut)
 #   .\scripts\dev.ps1 -NoLlama     # sans feature llama (stub IA)
@@ -10,6 +10,8 @@ param(
     [switch]$Frontend,
     [switch]$Once,
     [switch]$NoLlama,
+    [switch]$Vulkan,
+    [switch]$NoVulkan,
     [double]$DebounceSeconds = 1.5,
     [int]$MaxFailStreak = 3,
     [switch]$Help
@@ -31,8 +33,10 @@ if ($Help) {
     @"
 Usage: .\scripts\dev.ps1 [options]
 
-  (défaut)     npm run tauri dev --features llama + FileSystemWatcher (relance)
+  (défaut)     npm run tauri dev --features llama (ou llama-vulkan si Vulkan SDK détecté) + watch
   -NoLlama     Désactive la feature llama (stub IA ; pas de CMake / LLVM)
+  -Vulkan      Force --features llama-vulkan
+  -NoVulkan    Force CPU seul (--features llama sans Vulkan)
   -Frontend    Vite seul (HMR frontend)
   -Once        Lance tauri/vite une fois, sans watch externe
   -DebounceSeconds <n>  Délai avant relance (défaut: 1.5)
@@ -42,9 +46,29 @@ Usage: .\scripts\dev.ps1 [options]
     exit 0
 }
 
+function Resolve-VulkanSdk {
+    if ($env:VULKAN_SDK -and (Test-Path $env:VULKAN_SDK)) {
+        return $env:VULKAN_SDK
+    }
+    if (Test-Path "C:\VulkanSDK") {
+        $latest = Get-ChildItem "C:\VulkanSDK" -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+        if ($latest) { return $latest.FullName }
+    }
+    return $null
+}
+
 function Get-TauriDevArgs {
     if ($NoLlama) {
         return "run tauri -- dev"
+    }
+    if (-not $NoVulkan) {
+        $sdk = Resolve-VulkanSdk
+        if ($Vulkan -or $sdk) {
+            if ($sdk -and -not $env:VULKAN_SDK) {
+                $env:VULKAN_SDK = $sdk
+            }
+            return "run tauri -- dev --features llama-vulkan"
+        }
     }
     return "run tauri -- dev --features llama"
 }
@@ -68,11 +92,11 @@ $State = [hashtable]::Synchronized(@{
 
 function Ensure-Deps {
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-        Write-RunaErr "cargo introuvable — installez Rust (https://rustup.rs)"
+        Write-RunaErr "cargo introuvable - installez Rust (https://rustup.rs)"
         exit 1
     }
     if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
-        Write-RunaErr "npm introuvable — installez Node.js"
+        Write-RunaErr "npm introuvable - installez Node.js"
         exit 1
     }
     $nodeModules = Join-Path $Desktop "node_modules"
@@ -144,7 +168,7 @@ function Stop-RunaTree {
     if ($null -eq $Process) {
         Start-Sleep -Milliseconds 500
         if (-not (Wait-RunaExeUnlocked -TimeoutSeconds 10)) {
-            Write-RunaErr "runa-desktop.exe encore verrouillé après kill — fermez l'app manuellement"
+            Write-RunaErr "runa-desktop.exe encore verrouillé après kill - fermez l'app manuellement"
         }
         return
     }
@@ -178,7 +202,7 @@ function Stop-RunaTree {
     Stop-PortListeners -Port $VitePort
 
     if (-not (Wait-RunaExeUnlocked -TimeoutSeconds 12)) {
-        Write-RunaErr "runa-desktop.exe verrouillé — relance annulée tant que le fichier est pris"
+        Write-RunaErr "runa-desktop.exe verrouillé - relance annulée tant que le fichier est pris"
     }
 }
 
@@ -192,8 +216,10 @@ function Start-TauriDev {
     Write-RunaLog "démarrage: npm $tauriArgs"
     if ($NoLlama) {
         Write-RunaLog "feature llama désactivée (stub IA)"
+    } elseif ($tauriArgs -match "llama-vulkan") {
+        Write-RunaLog "feature llama-vulkan active (accélération GPU Vulkan)"
     } else {
-        Write-RunaLog "feature llama active (LIBCLANG_PATH / CMake requis)"
+        Write-RunaLog "feature llama active (CPU seul - installez Vulkan SDK pour le GPU)"
     }
     $npm = Get-NpmCommand
     $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -225,6 +251,8 @@ if ($Once) {
     try {
         if ($NoLlama) {
             npm run tauri -- dev
+        } elseif ($tauriArgs -match "llama-vulkan") {
+            npm run tauri -- dev --features llama-vulkan
         } else {
             npm run tauri -- dev --features llama
         }
@@ -232,7 +260,7 @@ if ($Once) {
     exit 0
 }
 
-Write-RunaLog "mode watch — Ctrl+C pour quitter"
+Write-RunaLog "mode watch - Ctrl+C pour quitter"
 Write-RunaLog "surveillance: crates/, apps/desktop/src-tauri/"
 Write-RunaLog "après $MaxFailStreak échecs rapides: pause jusqu'à un changement de source"
 
@@ -293,13 +321,13 @@ try {
             if ([int]$State.FailStreak -ge $MaxFailStreak) {
                 $State.PausedForFails = $true
                 $State.RestartRequested = $false
-                Write-RunaErr "échec répété (code $code, streak $($State.FailStreak)) — pause."
+                Write-RunaErr "échec répété (code $code, streak $($State.FailStreak)) - pause."
                 Write-RunaErr "Corrigez / libérez runa-desktop.exe, puis modifiez un .rs pour relancer."
                 continue
             }
 
             $backoff = [Math]::Min(2 * [int]$State.FailStreak, 8)
-            Write-RunaLog "processus terminé (code $code) — backoff ${backoff}s ($($State.FailStreak)/$MaxFailStreak)…"
+            Write-RunaLog "processus terminé (code $code) - backoff ${backoff}s ($($State.FailStreak)/$MaxFailStreak)…"
             Start-Sleep -Seconds $backoff
             $State.RestartRequested = $true
         }
@@ -316,7 +344,7 @@ try {
             Write-RunaLog "relance tauri…"
             Stop-RunaTree -Process $Child
             if (-not (Wait-RunaExeUnlocked -TimeoutSeconds 12)) {
-                Write-RunaErr "exe verrouillé — pas de relance (modifiez un fichier source pour réessayer)"
+                Write-RunaErr "exe verrouillé - pas de relance (modifiez un fichier source pour réessayer)"
                 $State.PausedForFails = $true
                 $Child = $null
                 continue

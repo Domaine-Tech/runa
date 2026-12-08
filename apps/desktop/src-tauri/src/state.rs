@@ -9,6 +9,7 @@ use shared_types::{AiConfig, AppConfig};
 use tokio::sync::RwLock;
 
 use crate::model_download::ModelDownloadHub;
+use crate::updater::UpdaterHub;
 
 pub struct AppState {
     pub config: RwLock<AppConfig>,
@@ -18,6 +19,7 @@ pub struct AppState {
     pub trigger: Arc<dyn TriggerEngine>,
     pub ai: Arc<dyn LocalAiEngine>,
     pub model_download: ModelDownloadHub,
+    pub updater: UpdaterHub,
     pub generation: AtomicU64,
     pub last_origin: RwLock<shared_types::WindowToken>,
     /// Ignore les `Focused(false)` jusqu'à cet instant (ms epoch) après un show.
@@ -32,6 +34,7 @@ impl AppState {
         trigger: Arc<dyn TriggerEngine>,
         ai: Arc<dyn LocalAiEngine>,
         model_download: ModelDownloadHub,
+        updater: UpdaterHub,
     ) -> Self {
         Self {
             config: RwLock::new(config),
@@ -40,6 +43,7 @@ impl AppState {
             trigger,
             ai,
             model_download,
+            updater,
             generation: AtomicU64::new(1),
             last_origin: RwLock::new(shared_types::WindowToken::Unknown),
             ignore_blur_until_ms: AtomicU64::new(0),

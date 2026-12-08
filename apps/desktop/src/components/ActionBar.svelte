@@ -136,7 +136,7 @@
             ? "Remplacement en cours…"
             : canReplace
               ? "Remplacer dans l’app d’origine"
-              : "Aucune origine HWND — utilisez Ctrl+C+C d’abord"}
+              : "Aucune fenêtre cible — utilisez Ctrl+C+C d’abord"}
         onclick={handleReplace}
       >
         {replacing ? "Remplacement…" : replaced ? "✓ Remplacé !" : "Remplacer"}

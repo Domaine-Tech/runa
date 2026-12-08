@@ -12,4 +12,8 @@ pub trait WindowFocus: Send + Sync {
     async fn is_valid(&self, token: &WindowToken) -> bool {
         !matches!(token, WindowToken::Unknown)
     }
+    /// Vérifie si la fenêtre cible est actuellement au premier plan.
+    async fn is_foreground(&self, token: &WindowToken) -> bool {
+        self.is_valid(token).await
+    }
 }
