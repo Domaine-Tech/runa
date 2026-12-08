@@ -1,0 +1,45 @@
+# Lockfiles
+Cargo.lock
+*-lock.*
+*.lock
+
+# Build & caches
+target/
+apps/desktop/src-tauri/target/
+node_modules/
+apps/desktop/node_modules/
+dist/
+apps/desktop/dist/
+build/
+.svelte-kit/
+apps/desktop/.svelte-kit/
+coverage/
+
+# Tauri generated schemas, installers & binary assets
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/WixTools/
+apps/desktop/src-tauri/icons/
+
+# Models, keys, secrets & logs
+*.gguf
+*.key
+*.key.pub
+.env
+.env.*
+!.env.example
+*.log
+
+# Binaries, fonts, dumps & media
+*.exe
+*.dll
+*.pdb
+*.so
+*.dylib
+*.png
+*.ico
+*.icns
+*.woff
+*.woff2
+*.sql
+*.sqlite
+*.sqlite3

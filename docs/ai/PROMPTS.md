@@ -341,7 +341,7 @@ Sources à auditer :
 1. Versions : Cargo.toml workspace, apps/desktop/package.json, apps/desktop/src-tauri/tauri.conf.json, docs/product/ROADMAP.md, docs/product/CHANGELOG.md
 2. Docs techniques : docs/ARCHITECTURE.md, OS_COMPATIBILITY.md, AI_ENGINE.md, CODING_STANDARDS.md, COMMANDS.md
 3. Produit : docs/product/SPRINTS.md, BACKLOG.md, CHANGELOG.md, ROADMAP.md
-4. Règles IA : docs/ai/RULES.md (unique) + pointeurs AGENTS.md, CLAUDE.md, GEMINI.md, .github/copilot-instructions.md, .cursor/rules/*.mdc — vérifier ABSENCE de doublon contradictoire
+4. Harnais IA : `AGENTS.md` + `.agents/` + `docs/ai/RULES.md` + `docs/CODEBASE_MAP.md` — vérifier `python scripts/gen-codebase-map.py --check` et `bash .agents/skills/harness-audit/scripts/audit-tokens.sh --strict` (absence de reliquat IDE tiers ou de doublon contradictoire)
 5. Scripts : scripts/dev.ps1, scripts/dev.sh
 </context>
 

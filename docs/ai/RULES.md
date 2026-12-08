@@ -1,10 +1,8 @@
-# Règles IA — Runa (source unique)
+# Règles IA — Runa (référence métier)
 
-**Ceci est la seule source de vérité** pour tous les agents (Cursor, Claude, Copilot, Codex, Gemini, Continue, Aider, etc.).
+> **TL;DR** : Runa = app bureau 100 % locale (Rust hexagonal + Svelte 5 + Tauri v2). Le harnais actif des agents IA est [`AGENTS.md`](../../AGENTS.md) + [`.agents/`](../../.agents/) ; ce document conserve le détail complet des invariants métier.
 
-Les fichiers à la racine (`AGENTS.md`, `CLAUDE.md`, …) et `.cursor/rules/` sont des **pointeurs** : ne pas y dupliquer le contenu métier.
-
-Avant toute modification de code : lire aussi, selon le besoin :
+Avant toute modification de code : lire [`docs/CODEBASE_MAP.md`](../CODEBASE_MAP.md) puis, selon le besoin :
 - [ARCHITECTURE.md](../ARCHITECTURE.md)
 - [CODING_STANDARDS.md](../CODING_STANDARDS.md)
 - [OS_COMPATIBILITY.md](../OS_COMPATIBILITY.md)

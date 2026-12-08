@@ -31,3 +31,6 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Antigravity local session state
+.agents/STATE.md

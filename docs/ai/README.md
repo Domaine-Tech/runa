@@ -1,43 +1,25 @@
-# Règles IA multi-LLM — sans doublon
+# Harnais IA Antigravity — Runa
 
-## Principe
+> **TL;DR** : Source de vérité opérationnelle dans `AGENTS.md` + `.agents/` (divulgation progressive, 0 règle `always_on` superflue). Les reliquats multi-IDE ont été supprimés pour éviter la dérive et la surconsommation de tokens.
+
+## Architecture du harnais
 
 ```text
-                    ┌─────────────────────┐
-                    │  docs/ai/RULES.md   │  ← SEULE source de vérité
-                    └──────────┬──────────┘
-           ┌───────────────────┼───────────────────┐
-           ▼                   ▼                   ▼
-      AGENTS.md            CLAUDE.md      .github/copilot-…
-           ▼                   ▼                   ▼
-   .cursor/rules/*.mdc    (autres outils)     Continuer / Aider…
+AGENTS.md (racine immuable < 90L)
+  ├── .aiignore                    # Bouclier lockfiles, target/, gen/, .gguf, .env*
+  ├── .agents/rules/               # 4 règles glob + 1 model_decision (0 always_on)
+  ├── .agents/agents/              # 7 sous-agents isolés (retour < 250 tokens)
+  ├── .agents/skills/              # orchestrate, harness-audit, svelte-*
+  └── .agents/STATE.md             # Mémoire inter-sessions (ignorée par git)
 ```
 
-Tout outil LLM doit **pointer** vers [`RULES.md`](./RULES.md).  
-Interdiction de recopier les règles dans plusieurs fichiers (divergence garantie).
+## Où éditer ?
 
-## Fichiers pointeurs
-
-| Outil | Fichier | Contenu |
-| --- | --- | --- |
-| Générique / Cursor / Codex | [`AGENTS.md`](../../AGENTS.md) | Lien + résumé 4 lignes max |
-| Claude | [`CLAUDE.md`](../../CLAUDE.md) | Lien seul |
-| Gemini | [`GEMINI.md`](../../GEMINI.md) | Lien seul |
-| GitHub Copilot | [`.github/copilot-instructions.md`](../../.github/copilot-instructions.md) | Lien seul |
-| Continue | [`.continue/rules/runa.md`](../../.continue/rules/runa.md) | Lien seul |
-| Cursor Rules | [`.cursor/rules/`](../../.cursor/rules/) | Pointeurs + globs, pas de copie longue |
-
-## Modifier une règle
-
-1. Éditer **seulement** `docs/ai/RULES.md`.
-2. Si besoin, ajuster le résumé 4 lignes de `AGENTS.md` (sans réécrire tout le doc).
-3. Ne pas allonger les `.mdc` Cursor.
-
-## Prompts Mode Plan
-
-Bibliothèque de prompts standardisés (audit, sprints, perf, OS, git…) : [`PROMPTS.md`](./PROMPTS.md)  
-Lancement express : `fait prompt 1`, `fait prompt 13` (CI / release / MAJ), `réalise sprint S1`, `audit typage`, etc.
-
-## Produit
-
-Planification versions / sprints / backlog : [`docs/product/`](../product/).
+| Besoin | Cible |
+| --- | --- |
+| Invariant global critique | [`AGENTS.md`](../../AGENTS.md) (rester < 90 lignes) |
+| Règle ciblée Rust / UI / OS / CI / Produit | [`.agents/rules/`](../../.agents/rules/) |
+| Détail des invariants métier | [`RULES.md`](./RULES.md) |
+| Prompts Mode Plan (`fait prompt N`) | [`PROMPTS.md`](./PROMPTS.md) |
+| Planification versions / sprints / backlog | [`docs/product/`](../product/) |
+| Audit FinOps du harnais | `bash .agents/skills/harness-audit/scripts/audit-tokens.sh --strict` |
