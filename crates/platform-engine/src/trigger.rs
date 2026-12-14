@@ -19,6 +19,12 @@ pub trait TriggerEngine: Send + Sync {
     fn subscribe(&self) -> broadcast::Receiver<TriggerEvent>;
     fn set_window_ms(&self, window_ms: u64);
     fn runtime_info(&self) -> TriggerRuntimeInfo;
+    /// Met à jour les options Linux (`evdev` opt-in, raccourci portail) et redémarre le watcher.
+    async fn reconfigure_linux(
+        &self,
+        evdev_opt_in: bool,
+        portal_shortcut: String,
+    ) -> Result<TriggerRuntimeInfo, RunaError>;
 }
 
 pub fn create_trigger_engine(
@@ -254,7 +260,23 @@ impl TriggerEngine for DefaultTriggerEngine {
             active: self.started.load(Ordering::Relaxed),
             sequence_window_ms: self.window_ms.load(Ordering::Relaxed),
             detail,
+            linux_info: self.stack.clipboard.linux_trigger_info(),
         }
+    }
+
+    async fn reconfigure_linux(
+        &self,
+        evdev_opt_in: bool,
+        portal_shortcut: String,
+    ) -> Result<TriggerRuntimeInfo, RunaError> {
+        self.stack
+            .clipboard
+            .update_linux_options(evdev_opt_in, portal_shortcut);
+        let _ = self.stop().await;
+        if let Err(err) = self.start().await {
+            warn!(?err, "redémarrage trigger Linux incomplet après reconfiguration");
+        }
+        Ok(self.runtime_info())
     }
 }
 

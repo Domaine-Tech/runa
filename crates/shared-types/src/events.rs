@@ -16,6 +16,23 @@ pub struct TriggerEvent {
     pub is_preview: bool,
 }
 
+/// Diagnostic et réglages Linux Wayland/X11 exposés dans Paramètres > Système.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+pub struct LinuxTriggerInfo {
+    /// Type de session détectée (`"wayland"`, `"x11"`, `"unknown"`).
+    pub session_type: String,
+    /// `true` si le compositeur expose `ext-data-control` ou `wlr-data-control`.
+    pub has_data_control: bool,
+    /// `true` si l'option `linux_evdev_opt_in` est activée.
+    pub evdev_opt_in: bool,
+    /// `true` si au moins un `/dev/input/event*` est lisible (permissions groupe `input` OK).
+    pub evdev_accessible: bool,
+    /// Raccourci portail XDG GlobalShortcuts configuré (ex. `"CTRL+SHIFT+SPACE"`).
+    pub portal_shortcut: String,
+    /// Commande prête à copier si le groupe `input` manque.
+    pub input_group_command: Option<String>,
+}
+
 /// État courant du déclencheur OS exposé à l'UI.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct TriggerRuntimeInfo {
@@ -24,6 +41,9 @@ pub struct TriggerRuntimeInfo {
     pub active: bool,
     pub sequence_window_ms: u64,
     pub detail: Option<String>,
+    /// Diagnostic spécifique Linux (`None` hors Linux).
+    #[serde(default)]
+    pub linux_info: Option<LinuxTriggerInfo>,
 }
 
 /// Noms d'événements IPC (source unique pour le front généré).

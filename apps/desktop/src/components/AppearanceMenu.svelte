@@ -28,6 +28,8 @@
     inlineReplaceMode: boolean;
     launchAtLogin: boolean;
     sequenceWindowMs: number;
+    linuxEvdevOptIn: boolean;
+    linuxPortalShortcut: string;
     triggerInfo: TriggerRuntimeInfo | null;
     updateStatus: UpdateStatus;
     appVersion: string;
@@ -48,6 +50,8 @@
     onInlineReplaceMode: (enabled: boolean) => void;
     onLaunchAtLogin: (enabled: boolean) => void;
     onTriggerWindowMs: (windowMs: number) => void;
+    onLinuxTriggerOptions: (evdevOptIn: boolean, portalShortcut: string) => void;
+    onCopyCommand: (text: string, label: string) => void;
     onCheckUpdate: () => void;
     onInstallUpdate: () => void;
     onSelectProfile: (profile: ModelProfileId) => void;
@@ -69,6 +73,8 @@
     inlineReplaceMode,
     launchAtLogin,
     sequenceWindowMs,
+    linuxEvdevOptIn,
+    linuxPortalShortcut,
     triggerInfo,
     updateStatus,
     appVersion,
@@ -83,6 +89,8 @@
     onInlineReplaceMode,
     onLaunchAtLogin,
     onTriggerWindowMs,
+    onLinuxTriggerOptions,
+    onCopyCommand,
     onCheckUpdate,
     onInstallUpdate,
     onSelectProfile,
@@ -92,6 +100,11 @@
 
   let open = $state(false);
   let activeTab = $state<SettingsTab>("appearance");
+  let portalShortcutDraft = $state("");
+
+  $effect(() => {
+    portalShortcutDraft = linuxPortalShortcut;
+  });
 
   function commit(partial: {
     themeMode?: ThemeMode;
@@ -439,6 +452,97 @@
               </button>
             {/each}
           </div>
+
+          {#if triggerInfo?.linux_info}
+            {@const linux = triggerInfo.linux_info}
+            <div class="mt-2.5 border-t border-runa-border/60 pt-2">
+              <div class="mb-1 flex items-center justify-between">
+                <span class="text-[10px] uppercase tracking-wider text-runa-muted">
+                  Linux ({linux.session_type})
+                </span>
+                <span
+                  class="rounded px-1.5 py-0.5 text-[10px] {linux.evdev_accessible
+                    ? 'bg-runa-insert-bg/60 text-runa-insert-fg'
+                    : 'bg-runa-chip text-runa-muted'}"
+                >
+                  {linux.evdev_accessible ? "Groupe input OK" : "Groupe input requis"}
+                </span>
+              </div>
+
+              <label
+                class="flex cursor-pointer items-start gap-2 rounded-md px-1 py-1 text-xs text-runa-text hover:bg-runa-chip/30"
+              >
+                <input
+                  type="checkbox"
+                  class="mt-0.5 accent-runa-accent"
+                  checked={linuxEvdevOptIn}
+                  onchange={(e) =>
+                    onLinuxTriggerOptions(
+                      e.currentTarget.checked,
+                      portalShortcutDraft.trim() || linuxPortalShortcut,
+                    )}
+                />
+                <span>
+                  <span class="block">Activer evdev (Ctrl+C+C sous GNOME Wayland)</span>
+                  <span class="block text-[10px] text-runa-muted">
+                    Filtre Ctrl+C uniquement, zéro enregistrement de frappes.
+                  </span>
+                </span>
+              </label>
+
+              {#if linux.input_group_command && (linuxEvdevOptIn || !triggerInfo.active)}
+                <div class="mt-1.5 rounded border border-runa-border/70 bg-runa-bg/50 p-1.5">
+                  <p class="mb-1 text-[10px] text-runa-muted">
+                    Ajoutez votre utilisateur au groupe <code>input</code> puis reconnectez votre session :
+                  </p>
+                  <div class="flex items-center gap-1.5">
+                    <code
+                      class="min-w-0 flex-1 truncate rounded bg-runa-chip px-1.5 py-0.5 text-[10px] text-runa-text"
+                    >
+                      {linux.input_group_command}
+                    </code>
+                    <button
+                      type="button"
+                      class="shrink-0 rounded bg-runa-accent px-2 py-0.5 text-[10px] text-runa-accent-fg hover:opacity-90"
+                      onclick={() =>
+                        onCopyCommand(
+                          linux.input_group_command ?? "sudo usermod -aG input $USER",
+                          "Commande copiée",
+                        )}
+                    >
+                      Copier
+                    </button>
+                  </div>
+                </div>
+              {/if}
+
+              <div class="mt-2">
+                <label class="mb-1 block text-[10px] text-runa-muted" for="runa-portal-shortcut">
+                  Raccourci portail XDG (alternatif)
+                </label>
+                <div class="flex items-center gap-1.5">
+                  <input
+                    id="runa-portal-shortcut"
+                    type="text"
+                    class="min-w-0 flex-1 rounded border border-runa-border bg-runa-panel px-1.5 py-0.5 text-[11px] text-runa-text"
+                    bind:value={portalShortcutDraft}
+                    placeholder="CTRL+SHIFT+SPACE"
+                  />
+                  <button
+                    type="button"
+                    class="shrink-0 rounded bg-runa-chip px-2 py-0.5 text-[11px] text-runa-text hover:bg-runa-chipHover"
+                    onclick={() =>
+                      onLinuxTriggerOptions(
+                        linuxEvdevOptIn,
+                        portalShortcutDraft.trim() || "CTRL+SHIFT+SPACE",
+                      )}
+                  >
+                    Appliquer
+                  </button>
+                </div>
+              </div>
+            </div>
+          {/if}
         </div>
 
         <p class="mb-1 text-[10px] uppercase tracking-wider text-runa-muted">Comportement</p>
@@ -483,6 +587,11 @@
               Runa est à jour.
             {:else if updateStatus.status === "available"}
               Nouvelle version disponible : v{updateStatus.version}
+              {#if updateStatus.auto_install_supported === false && updateStatus.manual_install_hint}
+                <span class="mt-1 block text-[10px] text-runa-muted">
+                  {updateStatus.manual_install_hint}
+                </span>
+              {/if}
             {:else if updateStatus.status === "downloading"}
               Téléchargement v{updateStatus.version}…
             {:else if updateStatus.status === "installing"}
@@ -503,13 +612,24 @@
               {updateStatus.status === "checking" ? "Vérification…" : "Vérifier"}
             </button>
             {#if updateStatus.status === "available"}
-              <button
-                type="button"
-                class="flex-1 rounded-md bg-runa-accent px-2 py-1 text-xs font-medium text-runa-accent-fg hover:opacity-90"
-                onclick={onInstallUpdate}
-              >
-                Installer v{updateStatus.version}
-              </button>
+              {#if updateStatus.auto_install_supported !== false}
+                <button
+                  type="button"
+                  class="flex-1 rounded-md bg-runa-accent px-2 py-1 text-xs font-medium text-runa-accent-fg hover:opacity-90"
+                  onclick={onInstallUpdate}
+                >
+                  Installer v{updateStatus.version}
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  class="flex-1 rounded-md bg-runa-accent px-2 py-1 text-xs font-medium text-runa-accent-fg hover:opacity-90"
+                  onclick={() =>
+                    onCopyCommand(updateStatus.release_url, "Lien GitHub copié")}
+                >
+                  Copier lien v{updateStatus.version}
+                </button>
+              {/if}
             {/if}
           </div>
         </div>

@@ -508,3 +508,40 @@ pub async fn set_trigger_window_ms(
     state.trigger.set_window_ms(clamped);
     Ok(clamped)
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_linux_trigger_options(
+    state: State<'_, AppState>,
+    evdev_opt_in: bool,
+    portal_shortcut: String,
+) -> Result<TriggerRuntimeInfo, RunaError> {
+    let normalized_shortcut = portal_shortcut.trim().to_string();
+    if normalized_shortcut.is_empty() {
+        return Err(RunaError::Config {
+            message: "le raccourci portail ne peut pas être vide (ex. CTRL+SHIFT+SPACE)".into(),
+        });
+    }
+    if platform_engine::linux_select::shortcut_is_ctrl_c(&normalized_shortcut) {
+        return Err(RunaError::Config {
+            message: format!(
+                "raccourci portail interdit (avalerait la copie) : {normalized_shortcut}"
+            ),
+        });
+    }
+    {
+        let mut config = state.config.write().await;
+        config.trigger.linux_evdev_opt_in = evdev_opt_in;
+        config.trigger.linux_portal_shortcut = normalized_shortcut.clone();
+        save_config(&config)?;
+    }
+    info!(
+        evdev_opt_in,
+        shortcut = %normalized_shortcut,
+        "options trigger Linux mises à jour"
+    );
+    state
+        .trigger
+        .reconfigure_linux(evdev_opt_in, normalized_shortcut)
+        .await
+}

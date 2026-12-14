@@ -52,6 +52,15 @@ pub fn stop_listener(stop: &AtomicBool, join: std::thread::JoinHandle<()>) {
     }
 }
 
+/// Vérifie rapidement si au moins un `/dev/input/event*` est ouvrable en lecture
+/// (diagnostic groupe `input` — ne lit aucun événement clavier).
+pub fn probe_evdev_access() -> bool {
+    let Ok(devices) = list_keyboard_devices() else {
+        return false;
+    };
+    devices.iter().any(|path| std::fs::File::open(path).is_ok())
+}
+
 fn run_loop(
     impulse_tx: mpsc::Sender<ClipboardImpulse>,
     stop: Arc<AtomicBool>,

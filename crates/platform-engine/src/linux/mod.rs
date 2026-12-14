@@ -9,21 +9,24 @@ mod session;
 mod wayland;
 mod x11;
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender as StdSender;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use shared_types::{RunaError, ScreenPoint, TriggerConfig, WindowToken};
+use shared_types::{LinuxTriggerInfo, RunaError, ScreenPoint, TriggerConfig, WindowToken};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use crate::clipboard::{ClipboardImpulse, ClipboardWatcher};
 use crate::focus::WindowFocus;
 use crate::injector::TextInjector;
-use crate::linux_select::{ClipboardBackend, ProbeInputs, SelectFailure, select_clipboard_backend};
+use crate::linux_select::{
+    ClipboardBackend, ProbeInputs, ProbeResult, SelectFailure, SessionKind,
+    select_clipboard_backend,
+};
 
 const SUPPRESS_WRITE_MS: u64 = 350;
 
@@ -42,26 +45,35 @@ struct ClipboardRuntime {
 }
 
 pub struct LinuxClipboard {
-    evdev_opt_in: bool,
-    portal_shortcut: String,
+    evdev_opt_in: AtomicBool,
+    portal_shortcut: Mutex<String>,
     suppress_until_ms: Arc<AtomicU64>,
     runtime: Mutex<Option<ClipboardRuntime>>,
     starting: AtomicU64, // 0/1 as bool to avoid AtomicBool + extra
     backend_desc: Mutex<String>,
-    evdev_active: std::sync::atomic::AtomicBool,
+    evdev_active: AtomicBool,
+    has_data_control: AtomicBool,
 }
 
 impl LinuxClipboard {
     pub fn new(trigger: &TriggerConfig) -> Self {
         Self {
-            evdev_opt_in: trigger.linux_evdev_opt_in,
-            portal_shortcut: trigger.linux_portal_shortcut.clone(),
+            evdev_opt_in: AtomicBool::new(trigger.linux_evdev_opt_in),
+            portal_shortcut: Mutex::new(trigger.linux_portal_shortcut.clone()),
             suppress_until_ms: Arc::new(AtomicU64::new(0)),
             runtime: Mutex::new(None),
             starting: AtomicU64::new(0),
             backend_desc: Mutex::new("Inactif".into()),
-            evdev_active: std::sync::atomic::AtomicBool::new(false),
+            evdev_active: AtomicBool::new(false),
+            has_data_control: AtomicBool::new(false),
         }
+    }
+
+    fn current_portal_shortcut(&self) -> String {
+        self.portal_shortcut
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "CTRL+SHIFT+SPACE".into())
     }
 
     fn arm_suppress(&self) {
@@ -79,7 +91,7 @@ impl LinuxClipboard {
 impl std::fmt::Debug for LinuxClipboard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LinuxClipboard")
-            .field("evdev_opt_in", &self.evdev_opt_in)
+            .field("evdev_opt_in", &self.evdev_opt_in.load(Ordering::Relaxed))
             .finish_non_exhaustive()
     }
 }
@@ -246,6 +258,36 @@ impl ClipboardWatcher for LinuxClipboard {
         }
         false
     }
+
+    fn linux_trigger_info(&self) -> Option<LinuxTriggerInfo> {
+        let session_type = match session::detect_session() {
+            SessionKind::Wayland => "wayland",
+            SessionKind::X11Pure => "x11",
+            SessionKind::Unknown => "unknown",
+        }
+        .to_string();
+        let evdev_accessible = evdev::probe_evdev_access();
+        let input_group_command = if evdev_accessible {
+            None
+        } else {
+            Some("sudo usermod -aG input $USER".into())
+        };
+        Some(LinuxTriggerInfo {
+            session_type,
+            has_data_control: self.has_data_control.load(Ordering::Relaxed),
+            evdev_opt_in: self.evdev_opt_in.load(Ordering::Relaxed),
+            evdev_accessible,
+            portal_shortcut: self.current_portal_shortcut(),
+            input_group_command,
+        })
+    }
+
+    fn update_linux_options(&self, evdev_opt_in: bool, portal_shortcut: String) {
+        self.evdev_opt_in.store(evdev_opt_in, Ordering::SeqCst);
+        if let Ok(mut guard) = self.portal_shortcut.lock() {
+            *guard = portal_shortcut;
+        }
+    }
 }
 
 impl LinuxClipboard {
@@ -263,11 +305,14 @@ impl LinuxClipboard {
 
         let session = session::detect_session();
         let (ext, wlr) = probe::probe_data_control();
+        let has_dc = ext == ProbeResult::Available || wlr == ProbeResult::Available;
+        self.has_data_control.store(has_dc, Ordering::SeqCst);
+        let evdev_opt_in = self.evdev_opt_in.load(Ordering::SeqCst);
         let inputs = ProbeInputs {
             session,
             ext_data_control: ext,
             wlr_data_control: wlr,
-            linux_evdev_opt_in: self.evdev_opt_in,
+            linux_evdev_opt_in: evdev_opt_in,
         };
         let backend_result = select_clipboard_backend(inputs);
         match &backend_result {
@@ -297,6 +342,7 @@ impl LinuxClipboard {
         };
         let mut clipboard_ok = false;
         let mut label: Option<String> = None;
+        let mut evdev_error: Option<String> = None;
 
         match backend_result {
             Ok(backend @ (ClipboardBackend::ExtDataControl | ClipboardBackend::WlrDataControl)) => {
@@ -348,13 +394,15 @@ impl LinuxClipboard {
                         ?err,
                         "evdev non démarré — portail GlobalShortcuts peut prendre le relais"
                     );
+                    evdev_error = Some(err.to_string());
                 }
             },
             Err(SelectFailure::NeedEvdevOptIn) => {}
             Err(SelectFailure::Unsupported) => {}
         }
 
-        let portal_ok = match portal::spawn_portal_listener(&self.portal_shortcut, tx).await {
+        let portal_shortcut = self.current_portal_shortcut();
+        let portal_ok = match portal::spawn_portal_listener(&portal_shortcut, tx).await {
             Ok(stop) => {
                 runtime.portal_stop = Some(stop);
                 true
@@ -370,9 +418,12 @@ impl LinuxClipboard {
         };
 
         if !clipboard_ok && !portal_ok {
-            return Err(RunaError::PlatformPermission {
-                message: "aucun data-control / X11 : activez `linux_evdev_opt_in` (groupe input) ou le portail GlobalShortcuts".into(),
-            });
+            let message = if let Some(ev_err) = evdev_error {
+                format!("{ev_err} — reconnectez votre session GNOME après `usermod -aG input`")
+            } else {
+                "aucun data-control / X11 : activez l’option evdev (groupe input) dans Paramètres > Système".into()
+            };
+            return Err(RunaError::PlatformPermission { message });
         }
 
         let final_label = match (label, portal_ok) {

@@ -220,8 +220,35 @@ Permet d’ajouter librement des idées **sans polluer** [SPRINTS.md](./SPRINTS.
 - **Implémentation :** ADR `0003-prompts-v2-tones-context-framing.md`, `crates/shared-types/{tone,writing_context,config}.rs`, `crates/shared-utils/src/text_trim.rs`, `crates/ai-engine/src/{prompts,worker,llama}.rs`, `examples/bench_fr.rs`, et UI `ToneBar.svelte` / `theme.ts` / `store.svelte.ts`.
 - **Liens :** `docs/adr/0003-prompts-v2-tones-context-framing.md`, `docs/AI_ENGINE.md`
 
+### BL-019 — Packaging RPM natif (Fedora) & UX auto-updater Linux hors AppImage
+- **Statut :** Done
+- **Priorité :** P1
+- **Effort :** M
+- **Version cible suggérée :** 1.0.6
+- **Problème :** Les releases Linux ne publient que `.deb` et `AppImage` (forçant une extraction manuelle sur Fedora), et l'auto-updater Tauri ne fonctionne pas en place sur une installation système Linux (`.rpm`/`.deb`), provoquant un échec lors de la MAJ 1.0.4 → 1.0.5.
+- **Proposition :** Ajouter la cible `rpm` dans `tauri.conf.json` et `release.yml`, détecter le mode d'installation Linux (`APPIMAGE` vs système RPM/DEB) dans `updater.rs`, et adapter `UpdateBanner.svelte` / `AppearanceMenu.svelte` avec lien direct vers la release et commande de mise à jour.
+- **Liens :** `docs/adr/0004-linux-rpm-updater-and-wayland-ux.md`, `.github/workflows/release.yml`, `apps/desktop/src-tauri/src/updater.rs`
+
+### BL-020 — Réglages Linux Wayland (`evdev` opt-in & portail) + diagnostic groupe `input` dans l'UI
+- **Statut :** Done
+- **Priorité :** P1
+- **Effort :** M
+- **Version cible suggérée :** 1.0.6
+- **Problème :** Sous GNOME Wayland (Mutter sans `wlr-data-control`), `linux_evdev_opt_in` et `linux_portal_shortcut` ne sont pas exposés dans l'UI ; l'utilisateur doit éditer `config.toml` manuellement et deviner la commande `usermod -aG input`.
+- **Proposition :** Exposer `LinuxTriggerInfo` dans `TriggerRuntimeInfo`, ajouter la commande IPC `set_linux_trigger_options` avec redémarrage à chaud du `TriggerEngine`, et afficher un panneau Linux dédié dans Paramètres > Système avec toggle opt-in `evdev`, édition du raccourci portail et commande `usermod` copiable en 1 clic si `/dev/input` est inaccessible.
+- **Liens :** `docs/adr/0004-linux-rpm-updater-and-wayland-ux.md`, `crates/platform-engine/src/linux/mod.rs`, `apps/desktop/src/components/AppearanceMenu.svelte`
+
+### BL-021 — Durcissement cycle de vie portail `GlobalShortcuts` GNOME/Wayland
+- **Statut :** Done
+- **Priorité :** P2
+- **Effort :** S
+- **Version cible suggérée :** 1.0.6
+- **Problème :** Dans `crates/platform-engine/src/linux/portal.rs`, la `Session` XDG `GlobalShortcuts` était droppée à la sortie de `spawn_portal_listener` au lieu d'être conservée pendant l'écoute et fermée proprement à l'arrêt.
+- **Proposition :** Déplacer la `Session` dans la tâche `listen_activated`, la fermer proprement via `session.close().await` sur `stop`, et vérifier la réponse de `bind_shortcuts`.
+- **Liens :** `docs/adr/0004-linux-rpm-updater-and-wayland-ux.md`, `crates/platform-engine/src/linux/portal.rs`
+
 ---
 
 ## Prochaine ID libre
 
-`BL-019`
+`BL-022`

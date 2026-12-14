@@ -18,9 +18,85 @@ use crate::show_main_window;
 use crate::state::AppState;
 
 pub const RELEASE_PAGE_URL: &str = "https://github.com/Domaine-Tech/runa/releases/latest";
+const RELEASE_TAG_BASE_URL: &str = "https://github.com/Domaine-Tech/runa/releases/tag";
 const STARTUP_DELAY_SECS: u64 = 5;
 const CHECK_TIMEOUT_SECS: u64 = 15;
 const PROGRESS_THROTTLE_MS: u64 = 120;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+enum LinuxPackageKind {
+    Rpm,
+    Deb,
+    Generic,
+}
+
+fn release_url_for_version(version: &str) -> String {
+    let trimmed = version.trim().trim_start_matches('v');
+    if trimmed.is_empty() {
+        RELEASE_PAGE_URL.to_string()
+    } else {
+        format!("{RELEASE_TAG_BASE_URL}/v{trimmed}")
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_auto_install_supported() -> bool {
+    std::env::var_os("APPIMAGE").is_some()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_auto_install_supported() -> bool {
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn detect_linux_package_kind() -> LinuxPackageKind {
+    use std::path::Path;
+    if Path::new("/etc/fedora-release").exists()
+        || Path::new("/etc/redhat-release").exists()
+        || Path::new("/usr/bin/dnf").exists()
+    {
+        LinuxPackageKind::Rpm
+    } else if Path::new("/usr/bin/dpkg").exists() || Path::new("/usr/bin/apt").exists() {
+        LinuxPackageKind::Deb
+    } else {
+        LinuxPackageKind::Generic
+    }
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_manual_install_hint_for(kind: LinuxPackageKind, version: &str) -> String {
+    let ver = version.trim().trim_start_matches('v');
+    match kind {
+        LinuxPackageKind::Rpm => format!(
+            "Installation système Linux (RPM) : téléchargez le paquet .rpm v{ver} depuis GitHub Releases puis lancez `sudo dnf upgrade ./Runa-*.rpm` (ou utilisez l’AppImage pour les MAJ automatiques)."
+        ),
+        LinuxPackageKind::Deb => format!(
+            "Installation système Linux (DEB) : téléchargez le paquet .deb v{ver} depuis GitHub Releases puis lancez `sudo apt install ./Runa_*.deb` (ou utilisez l’AppImage pour les MAJ automatiques)."
+        ),
+        LinuxPackageKind::Generic => format!(
+            "Installation système Linux hors AppImage : téléchargez la v{ver} depuis GitHub Releases (ou utilisez l’AppImage pour les MAJ automatiques en 1 clic)."
+        ),
+    }
+}
+
+fn update_install_capabilities(version: &str) -> (bool, Option<String>) {
+    if is_auto_install_supported() {
+        (true, None)
+    } else {
+        #[cfg(target_os = "linux")]
+        {
+            let kind = detect_linux_package_kind();
+            (false, Some(linux_manual_install_hint_for(kind, version)))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = version;
+            (true, None)
+        }
+    }
+}
 
 /// État centralisé + diffuseur d'événements pour le système de mise à jour.
 #[derive(Clone)]
@@ -169,6 +245,34 @@ pub async fn check_for_update_inner(
     hub.set_status(UpdateStatus::Checking);
     let current_version = app.package_info().version.to_string();
 
+    if !is_auto_install_supported() {
+        let (target_ver, release_url, hint) = match hub.current_status() {
+            UpdateStatus::Available {
+                version,
+                release_url,
+                manual_install_hint,
+                ..
+            } => (
+                version.clone(),
+                release_url,
+                manual_install_hint.unwrap_or_else(|| {
+                    linux_manual_install_hint_for(LinuxPackageKind::Generic, &version)
+                }),
+            ),
+            _ => (
+                current_version.clone(),
+                RELEASE_PAGE_URL.into(),
+                linux_manual_install_hint_for(LinuxPackageKind::Generic, &current_version),
+            ),
+        };
+        warn!(version = %target_ver, "auto-installation refusée hors AppImage sur Linux");
+        hub.set_status(UpdateStatus::Error {
+            message: hint.clone(),
+            release_url,
+        });
+        return Err(RunaError::unsupported(hint));
+    }
+
     let updater = match app.updater() {
         Ok(u) => u,
         Err(err) => {
@@ -193,12 +297,17 @@ pub async fn check_for_update_inner(
 
     match check_res {
         Ok(Ok(Some(update))) => {
+            let release_url = release_url_for_version(&update.version);
+            let (auto_install_supported, manual_install_hint) =
+                update_install_capabilities(&update.version);
             let status = UpdateStatus::Available {
                 current_version,
                 version: update.version,
                 notes: update.body,
                 pub_date: update.date.map(|d| d.to_string()),
-                release_url: RELEASE_PAGE_URL.into(),
+                release_url,
+                auto_install_supported,
+                manual_install_hint,
             };
             hub.set_status(status.clone());
             Ok(status)
@@ -250,6 +359,34 @@ pub async fn install_update_inner(app: &AppHandle) -> Result<(), RunaError> {
     };
 
     let current_version = app.package_info().version.to_string();
+
+    if !is_auto_install_supported() {
+        let (target_ver, release_url, hint) = match hub.current_status() {
+            UpdateStatus::Available {
+                version,
+                release_url,
+                manual_install_hint,
+                ..
+            } => (
+                version.clone(),
+                release_url,
+                manual_install_hint.unwrap_or_else(|| {
+                    linux_manual_install_hint_for(LinuxPackageKind::Generic, &version)
+                }),
+            ),
+            _ => (
+                current_version.clone(),
+                RELEASE_PAGE_URL.into(),
+                linux_manual_install_hint_for(LinuxPackageKind::Generic, &current_version),
+            ),
+        };
+        warn!(version = %target_ver, "auto-installation refusée hors AppImage sur Linux");
+        hub.set_status(UpdateStatus::Error {
+            message: hint.clone(),
+            release_url,
+        });
+        return Err(RunaError::unsupported(hint));
+    }
 
     if inference_busy(app)
         && let Some(state) = app.try_state::<AppState>()
@@ -442,6 +579,33 @@ mod tests {
             Some("passive"),
             "installMode Windows doit être 'passive'"
         );
+
+        let targets = conf["bundle"]["targets"]
+            .as_array()
+            .expect("bundle.targets configuré");
+        let has_rpm = targets.iter().any(|t| t.as_str() == Some("rpm"));
+        assert!(has_rpm, "bundle.targets doit inclure 'rpm' pour Fedora");
+    }
+
+    #[test]
+    fn test_release_url_and_linux_hints() {
+        assert_eq!(
+            release_url_for_version("1.0.6"),
+            "https://github.com/Domaine-Tech/runa/releases/tag/v1.0.6"
+        );
+        assert_eq!(
+            release_url_for_version("v1.0.6"),
+            "https://github.com/Domaine-Tech/runa/releases/tag/v1.0.6"
+        );
+        assert_eq!(release_url_for_version(""), RELEASE_PAGE_URL);
+
+        let rpm_hint = linux_manual_install_hint_for(LinuxPackageKind::Rpm, "1.0.6");
+        assert!(rpm_hint.contains("dnf upgrade"));
+        assert!(rpm_hint.contains(".rpm"));
+
+        let deb_hint = linux_manual_install_hint_for(LinuxPackageKind::Deb, "1.0.6");
+        assert!(deb_hint.contains("apt install"));
+        assert!(deb_hint.contains(".deb"));
     }
 
     #[test]

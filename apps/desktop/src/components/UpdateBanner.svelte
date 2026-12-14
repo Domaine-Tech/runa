@@ -87,15 +87,30 @@
           >
             Plus tard
           </button>
-          <button
-            type="button"
-            class="rounded-md bg-runa-accent px-2.5 py-1 font-medium text-runa-accent-fg hover:opacity-90"
-            onclick={oninstall}
-          >
-            Installer et redémarrer
-          </button>
+          {#if status.auto_install_supported !== false}
+            <button
+              type="button"
+              class="rounded-md bg-runa-accent px-2.5 py-1 font-medium text-runa-accent-fg hover:opacity-90"
+              onclick={oninstall}
+            >
+              Installer et redémarrer
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="rounded-md bg-runa-accent px-2.5 py-1 font-medium text-runa-accent-fg hover:opacity-90"
+              onclick={() => oncopylink(status.release_url)}
+            >
+              Copier lien v{status.version}
+            </button>
+          {/if}
         </div>
       </div>
+      {#if status.auto_install_supported === false && status.manual_install_hint}
+        <p class="mt-1.5 text-[11px] text-runa-muted">
+          {status.manual_install_hint}
+        </p>
+      {/if}
       {#if showNotes && status.notes?.trim()}
         <p
           class="mt-2 max-h-24 overflow-y-auto whitespace-pre-wrap rounded border border-runa-border/70 bg-runa-bg/50 p-2 text-[11px] text-runa-muted"

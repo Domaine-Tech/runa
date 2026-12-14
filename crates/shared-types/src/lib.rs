@@ -20,7 +20,7 @@ pub use config::{
 };
 pub use diff::{DiffKind, DiffSpan};
 pub use error::RunaError;
-pub use events::{IpcEvent, TriggerEvent, TriggerRuntimeInfo};
+pub use events::{IpcEvent, LinuxTriggerInfo, TriggerEvent, TriggerRuntimeInfo};
 pub use geometry::ScreenPoint;
 pub use history::{HistoryConfig, HistoryEntry, HistoryMode};
 pub use inference::{InferenceEvent, InferenceMetrics};

@@ -37,6 +37,8 @@ class RunaStore {
   promptLookupSpeculation = $state(true);
   autoRerunOnOptionChange = $state(true);
   sequenceWindowMs = $state(400);
+  linuxEvdevOptIn = $state(false);
+  linuxPortalShortcut = $state("CTRL+SHIFT+SPACE");
   triggerInfo = $state<TriggerRuntimeInfo | null>(null);
   updateStatus = $state<UpdateStatus>({ status: "idle" });
   updateBannerDismissed = $state(false);

@@ -251,6 +251,14 @@ async setTriggerWindowMs(windowMs: number) : Promise<Result<number, RunaError>> 
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async setLinuxTriggerOptions(evdevOptIn: boolean, portalShortcut: string) : Promise<Result<TriggerRuntimeInfo, RunaError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_linux_trigger_options", { evdevOptIn, portalShortcut }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -430,9 +438,13 @@ caret: ScreenPoint | null;
  */
 is_preview?: boolean }
 /**
+ * Diagnostic et réglages Linux Wayland/X11 exposés dans Paramètres > Système.
+ */
+export type LinuxTriggerInfo = { session_type: string; has_data_control: boolean; evdev_opt_in: boolean; evdev_accessible: boolean; portal_shortcut: string; input_group_command: string | null }
+/**
  * État courant du déclencheur OS exposé à l'UI.
  */
-export type TriggerRuntimeInfo = { os: string; backend_label: string; active: boolean; sequence_window_ms: number; detail: string | null }
+export type TriggerRuntimeInfo = { os: string; backend_label: string; active: boolean; sequence_window_ms: number; detail: string | null; linux_info?: LinuxTriggerInfo | null }
 /**
  * `#[serde(default)]` au niveau struct : configs TOML sans les clés thème
  * restent valides (remplies via `Default`) ; specta exporte des champs requis.
@@ -450,7 +462,7 @@ font_family: string | null }
  * Densité de l'UI (la popup force toujours `compact` côté front).
  */
 export type UiDensity = "compact" | "comfortable"
-export type UpdateStatus = { status: "idle" } | { status: "checking" } | { status: "up_to_date"; current_version: string } | { status: "available"; current_version: string; version: string; notes: string | null; pub_date: string | null; release_url: string } | { status: "downloading"; version: string; downloaded_bytes: number; total_bytes: number | null } | { status: "installing"; version: string } | { status: "error"; message: string; release_url: string }
+export type UpdateStatus = { status: "idle" } | { status: "checking" } | { status: "up_to_date"; current_version: string } | { status: "available"; current_version: string; version: string; notes: string | null; pub_date: string | null; release_url: string; auto_install_supported?: boolean; manual_install_hint?: string | null } | { status: "downloading"; version: string; downloaded_bytes: number; total_bytes: number | null } | { status: "installing"; version: string } | { status: "error"; message: string; release_url: string }
 /**
  * Jeton opaque de la fenêtre active capturée avant l'ouverture de la popup.
  */

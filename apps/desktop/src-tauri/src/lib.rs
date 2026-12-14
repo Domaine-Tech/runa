@@ -11,8 +11,8 @@ use parking_lot::RwLock as SyncRwLock;
 use platform_engine::{create_platform_stack, create_trigger_engine};
 use shared_types::{
     AiRuntimeInfo, AppConfig, HistoryEntry, HistoryMode, InferenceEvent, InferenceMetrics,
-    ModelDownloadEvent, ModelProfileId, ModelProfileInfo, ScreenPoint, TriggerEvent,
-    TriggerRuntimeInfo, UpdateStatus, WindowToken,
+    LinuxTriggerInfo, ModelDownloadEvent, ModelProfileId, ModelProfileInfo, ScreenPoint,
+    TriggerEvent, TriggerRuntimeInfo, UpdateStatus, WindowToken,
 };
 use shared_utils::{init_tracing, load_config};
 use tauri::{
@@ -30,8 +30,8 @@ use crate::commands::{
     get_ai_runtime_info, get_config, get_history, get_trigger_runtime_info, get_update_status,
     has_replace_origin, install_update, list_model_profiles, save_custom_tone, save_history_entry,
     select_model_profile, set_ai_gpu_layers, set_ai_preferences, set_history_config,
-    set_inline_replace_mode, set_launch_at_login, set_trigger_window_ms, set_ui_theme, translate,
-    word_diff_cmd,
+    set_inline_replace_mode, set_launch_at_login, set_linux_trigger_options, set_trigger_window_ms,
+    set_ui_theme, translate, word_diff_cmd,
 };
 use crate::model_download::ModelDownloadHub;
 use crate::state::AppState;
@@ -79,9 +79,11 @@ fn build_specta() -> SpectaBuilder<tauri::Wry> {
             install_update,
             get_trigger_runtime_info,
             set_trigger_window_ms,
+            set_linux_trigger_options,
         ])
         .typ::<TriggerEvent>()
         .typ::<TriggerRuntimeInfo>()
+        .typ::<LinuxTriggerInfo>()
         .typ::<UpdateStatus>()
         .typ::<InferenceEvent>()
         .typ::<InferenceMetrics>()

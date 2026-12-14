@@ -5,6 +5,19 @@ Les versions suivent [ROADMAP.md](./ROADMAP.md).
 
 ## [Unreleased]
 
+## [1.0.6] — 2026-12-14
+
+### Added
+- Packaging `.rpm` natif pour Fedora dans les releases GitHub (`tauri.conf.json` + `.github/workflows/release.yml`, `BL-019`, `ADR-0004`)
+- Section Linux dédiée dans **Paramètres → Système** (`BL-020`) : activation opt-in `evdev` (`Ctrl+C+C` sous GNOME Wayland), diagnostic automatique du groupe `input`, commande `sudo usermod -aG input $USER` copiable en 1 clic, édition du raccourci portail XDG `GlobalShortcuts` et redémarrage à chaud du `TriggerEngine` (`set_linux_trigger_options`)
+
+### Changed
+- Auto-updater Linux conscient du mode d'installation (`BL-019`) : détection `APPIMAGE` vs installation système `.rpm`/`.deb`, lien direct vers le tag de release et guidage `dnf upgrade` / `apt install` dans `UpdateBanner.svelte` et `AppearanceMenu.svelte`
+- Mise à jour des dépendances Rust (`Tauri 2.13.1`, `tokio 1.54.2`, `serde 1.0.230`, `rustls 0.23.49`, `minisign-verify 0.3.2`) et frontend (`@tauri-apps/cli 2.13.1`, `Svelte 5.61.0`, `svelte-check 4.8.0`, `postcss 8.5.35`)
+
+### Fixed
+- Conservation et fermeture propre de la `Session` XDG `GlobalShortcuts` dans `crates/platform-engine/src/linux/portal.rs` avec vérification timeout de `bind_shortcuts().response()` (`BL-021`)
+
 ## [1.0.5] — 2026-12-08
 
 ### Added

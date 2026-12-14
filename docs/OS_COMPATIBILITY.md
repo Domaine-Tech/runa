@@ -107,8 +107,8 @@ Le portail `ashpd` GlobalShortcuts est tenté **en parallèle** après la sélec
 
 | Mécanisme | Usage | Contraintes |
 | --- | --- | --- |
-| evdev `/dev/input` | Détecter double Ctrl+C si aucun data-control (ou prioritaire si opt-in) | Opt-in `linux_evdev_opt_in` ; groupe `input` ; claviers disposant de `KEY_C` + `Ctrl` uniquement ; filtre `KEY_C` press (`value == 1`) avec `Ctrl` sans `Shift`/`Alt`/`Meta` ; aucune persistance ; I/O presse-papiers séparée (X11 natif ou `wl-paste`/`wl-copy`/`xclip`) |
-| `ashpd` GlobalShortcuts | Raccourci alternatif configurable (`linux_portal_shortcut`, défaut `CTRL+SHIFT+SPACE`) | **Ne doit pas** être Ctrl+C ; activation = ouverture **immédiate** (pas un 2ᵉ double-tap) ; démarrable **sans** data-control (GNOME Wayland pur) si le bind portail réussit |
+| evdev `/dev/input` | Détecter double Ctrl+C si aucun data-control (ou prioritaire si opt-in) | Opt-in `linux_evdev_opt_in` (configurable dans Paramètres > Système) ; groupe `input` (diagnostic + commande `usermod` copiable dans l’UI) ; claviers disposant de `KEY_C` + `Ctrl` uniquement ; filtre `KEY_C` press (`value == 1`) avec `Ctrl` sans `Shift`/`Alt`/`Meta` ; aucune persistance ; I/O presse-papiers séparée (X11 natif ou `wl-paste`/`wl-copy`/`xclip`) |
+| `ashpd` GlobalShortcuts | Raccourci alternatif configurable (`linux_portal_shortcut`, défaut `CTRL+SHIFT+SPACE`, éditable dans Paramètres > Système) | **Ne doit pas** être Ctrl+C ; activation = ouverture **immédiate** (pas un 2ᵉ double-tap) ; démarrable **sans** data-control (GNOME Wayland pur) si le bind portail réussit ; session conservée vivante et fermée proprement à l’arrêt |
 | Repli clipboard | Après validation UI | Toujours disponible ; message `InjectionFallback` sous Wayland |
 
 ### Focus et injection

@@ -68,7 +68,7 @@ jobs:
           - platform: windows-latest
             args: --features llama --bundles nsis
           - platform: ubuntu-22.04
-            args: --features llama --bundles deb,appimage
+            args: --features llama --bundles deb,rpm,appimage
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -91,6 +91,7 @@ jobs:
             patchelf \
             libssl-dev \
             libfuse2 \
+            rpm \
             wget \
             file
           # bindgen / llama-cpp-sys (même chemin que le job CI llama)
@@ -159,9 +160,9 @@ jobs:
           releaseBody: |
             Release automatique ${{ needs.prepare-version.outputs.tag }}.
 
-            Installeurs Windows (NSIS) et Linux (`.deb`, AppImage).
+            Installeurs Windows (NSIS) et Linux (`.deb`, `.rpm` Fedora, AppImage).
             Le modèle GGUF n’est **pas** inclus — téléchargement explicite dans l’app.
-            Mises à jour signées (minisign) via `latest.json`.
+            Mises à jour automatiques signées (minisign) via `latest.json` (Windows NSIS et Linux AppImage ; sur `.rpm`/`.deb`, mise à jour via le gestionnaire de paquets).
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

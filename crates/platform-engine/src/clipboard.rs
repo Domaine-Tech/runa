@@ -82,4 +82,12 @@ pub trait ClipboardWatcher: Send + Sync {
     async fn verify_clipboard_ready(&self, _seq_before: Option<u64>) -> bool {
         true
     }
+
+    /// Diagnostic Linux Wayland/X11 (`None` hors Linux).
+    fn linux_trigger_info(&self) -> Option<shared_types::LinuxTriggerInfo> {
+        None
+    }
+
+    /// Met à jour les options Linux (opt-in `evdev`, raccourci portail) avant redémarrage.
+    fn update_linux_options(&self, _evdev_opt_in: bool, _portal_shortcut: String) {}
 }

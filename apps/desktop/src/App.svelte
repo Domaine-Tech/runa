@@ -149,6 +149,32 @@
     }
   }
 
+  async function onLinuxTriggerOptions(evdevOptIn: boolean, portalShortcut: string) {
+    store.errorMessage = null;
+    const res = await commands.setLinuxTriggerOptions(evdevOptIn, portalShortcut);
+    if (res.status === "ok") {
+      store.triggerInfo = res.data;
+      store.linuxEvdevOptIn = res.data.linux_info?.evdev_opt_in ?? evdevOptIn;
+      store.linuxPortalShortcut = res.data.linux_info?.portal_shortcut ?? portalShortcut;
+      store.showToast(
+        res.data.active
+          ? `Déclencheur Linux actif (${res.data.backend_label})`
+          : "Configuration Linux enregistrée",
+      );
+    } else {
+      store.errorMessage = formatError(res.error);
+    }
+  }
+
+  async function onCopyCommand(text: string, label: string) {
+    const res = await commands.copyText(text);
+    if (res.status === "ok") {
+      store.showToast(label);
+    } else {
+      store.errorMessage = formatError(res.error);
+    }
+  }
+
   async function onCheckUpdate() {
     store.updateBannerDismissed = false;
     const res = await commands.checkForUpdate();
@@ -284,6 +310,9 @@
         store.historyEnabled = cfg.data.history?.enabled ?? false;
         store.inlineReplaceMode = cfg.data.trigger.inline_replace_mode ?? false;
         store.sequenceWindowMs = cfg.data.trigger.sequence_window_ms ?? 400;
+        store.linuxEvdevOptIn = cfg.data.trigger.linux_evdev_opt_in ?? false;
+        store.linuxPortalShortcut =
+          cfg.data.trigger.linux_portal_shortcut ?? "CTRL+SHIFT+SPACE";
         store.frenchTypography = cfg.data.ai.french_typography ?? false;
         store.promptLookupSpeculation = cfg.data.ai.prompt_lookup_speculation ?? true;
         store.autoRerunOnOptionChange = cfg.data.ai.auto_rerun_on_option_change ?? true;
@@ -623,6 +652,8 @@
           inlineReplaceMode={store.inlineReplaceMode}
           {launchAtLogin}
           sequenceWindowMs={store.sequenceWindowMs}
+          linuxEvdevOptIn={store.linuxEvdevOptIn}
+          linuxPortalShortcut={store.linuxPortalShortcut}
           triggerInfo={store.triggerInfo}
           updateStatus={store.updateStatus}
           {appVersion}
@@ -637,6 +668,9 @@
           onInlineReplaceMode={(m) => void onInlineReplaceMode(m)}
           onLaunchAtLogin={(enabled) => void persistLaunchAtLogin(enabled)}
           onTriggerWindowMs={(ms) => void onTriggerWindowMs(ms)}
+          onLinuxTriggerOptions={(evdev, shortcut) =>
+            void onLinuxTriggerOptions(evdev, shortcut)}
+          onCopyCommand={(text, label) => void onCopyCommand(text, label)}
           onCheckUpdate={() => void onCheckUpdate()}
           onInstallUpdate={() => void onInstallUpdate()}
           onSelectProfile={(p) => void onSelectProfile(p)}
