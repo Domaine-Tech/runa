@@ -31,6 +31,14 @@ enum LinuxPackageKind {
     Generic,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+enum LinuxInstallStrategy {
+    AppImage,
+    PkexecPackage(LinuxPackageKind),
+    ManualOnly(LinuxPackageKind),
+}
+
 fn release_url_for_version(version: &str) -> String {
     let trimmed = version.trim().trim_start_matches('v');
     if trimmed.is_empty() {
@@ -40,14 +48,35 @@ fn release_url_for_version(version: &str) -> String {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn is_auto_install_supported() -> bool {
-    std::env::var_os("APPIMAGE").is_some()
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn sanitize_version_for_filename(version: &str) -> String {
+    let clean: String = version
+        .trim()
+        .trim_start_matches('v')
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect();
+    if clean.is_empty() {
+        "latest".into()
+    } else {
+        clean
+    }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn is_auto_install_supported() -> bool {
-    true
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_updater_target_for(arch: &str, kind: LinuxPackageKind) -> Option<String> {
+    let suffix = match kind {
+        LinuxPackageKind::Rpm => "rpm",
+        LinuxPackageKind::Deb => "deb",
+        LinuxPackageKind::Generic => return None,
+    };
+    Some(format!("linux-{arch}-{suffix}"))
+}
+
+#[cfg(target_os = "linux")]
+fn has_pkexec() -> bool {
+    std::path::Path::new("/usr/bin/pkexec").exists()
+        || std::path::Path::new("/bin/pkexec").exists()
 }
 
 #[cfg(target_os = "linux")]
@@ -65,15 +94,41 @@ fn detect_linux_package_kind() -> LinuxPackageKind {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn detect_linux_install_strategy() -> LinuxInstallStrategy {
+    if std::env::var_os("APPIMAGE").is_some() {
+        return LinuxInstallStrategy::AppImage;
+    }
+    let kind = detect_linux_package_kind();
+    if matches!(kind, LinuxPackageKind::Rpm | LinuxPackageKind::Deb) && has_pkexec() {
+        LinuxInstallStrategy::PkexecPackage(kind)
+    } else {
+        LinuxInstallStrategy::ManualOnly(kind)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_auto_install_supported() -> bool {
+    !matches!(
+        detect_linux_install_strategy(),
+        LinuxInstallStrategy::ManualOnly(_)
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_auto_install_supported() -> bool {
+    true
+}
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn linux_manual_install_hint_for(kind: LinuxPackageKind, version: &str) -> String {
     let ver = version.trim().trim_start_matches('v');
     match kind {
         LinuxPackageKind::Rpm => format!(
-            "Installation système Linux (RPM) : téléchargez le paquet .rpm v{ver} depuis GitHub Releases puis lancez `sudo dnf upgrade ./Runa-*.rpm` (ou utilisez l’AppImage pour les MAJ automatiques)."
+            "Installation système Linux (RPM) sans pkexec : téléchargez le paquet .rpm v{ver} depuis GitHub Releases puis lancez `sudo dnf upgrade ./Runa-*.rpm`."
         ),
         LinuxPackageKind::Deb => format!(
-            "Installation système Linux (DEB) : téléchargez le paquet .deb v{ver} depuis GitHub Releases puis lancez `sudo apt install ./Runa_*.deb` (ou utilisez l’AppImage pour les MAJ automatiques)."
+            "Installation système Linux (DEB) sans pkexec : téléchargez le paquet .deb v{ver} depuis GitHub Releases puis lancez `sudo apt install ./Runa_*.deb`."
         ),
         LinuxPackageKind::Generic => format!(
             "Installation système Linux hors AppImage : téléchargez la v{ver} depuis GitHub Releases (ou utilisez l’AppImage pour les MAJ automatiques en 1 clic)."
@@ -95,6 +150,83 @@ fn update_install_capabilities(version: &str) -> (bool, Option<String>) {
             let _ = version;
             (true, None)
         }
+    }
+}
+
+fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let LinuxInstallStrategy::PkexecPackage(kind) = detect_linux_install_strategy()
+            && let Some(target) = linux_updater_target_for(std::env::consts::ARCH, kind)
+        {
+            return app
+                .updater_builder()
+                .target(target)
+                .build()
+                .map_err(|e| e.to_string());
+        }
+    }
+    app.updater().map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn install_linux_package_via_pkexec(
+    kind: LinuxPackageKind,
+    version: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    use std::path::Path;
+    use std::process::Command;
+
+    let ext = match kind {
+        LinuxPackageKind::Rpm => "rpm",
+        LinuxPackageKind::Deb => "deb",
+        LinuxPackageKind::Generic => {
+            return Err("format de paquet Linux non pris en charge".into());
+        }
+    };
+    let safe_ver = sanitize_version_for_filename(version);
+    let pid = std::process::id();
+    let pkg_path = std::env::temp_dir().join(format!("runa-update-{safe_ver}-{pid}.{ext}"));
+
+    std::fs::write(&pkg_path, bytes)
+        .map_err(|e| format!("écriture du paquet temporaire échouée : {e}"))?;
+
+    let path_str = pkg_path.to_string_lossy().into_owned();
+    let args: Vec<&str> = match kind {
+        LinuxPackageKind::Rpm => {
+            if Path::new("/usr/bin/dnf").exists() {
+                vec!["dnf", "upgrade", "-y", &path_str]
+            } else {
+                vec!["rpm", "-Uvh", &path_str]
+            }
+        }
+        LinuxPackageKind::Deb => {
+            if Path::new("/usr/bin/apt-get").exists() {
+                vec!["apt-get", "install", "-y", &path_str]
+            } else {
+                vec!["dpkg", "-i", &path_str]
+            }
+        }
+        LinuxPackageKind::Generic => unreachable!(),
+    };
+
+    let output = Command::new("pkexec").args(&args).output();
+    let _ = std::fs::remove_file(&pkg_path);
+
+    let output = output.map_err(|e| format!("lancement pkexec échoué : {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let code = output.status.code().unwrap_or(-1);
+    if code == 126 || code == 127 {
+        return Err("authentification système annulée".into());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if stderr.is_empty() {
+        Err(format!("installation paquet échouée (code {code})"))
+    } else {
+        Err(format!("installation paquet échouée : {stderr}"))
     }
 }
 
@@ -273,7 +405,7 @@ pub async fn check_for_update_inner(
         return Err(RunaError::unsupported(hint));
     }
 
-    let updater = match app.updater() {
+    let updater = match build_updater(app) {
         Ok(u) => u,
         Err(err) => {
             let msg = format!("plugin updater indisponible : {err}");
@@ -361,6 +493,11 @@ pub async fn install_update_inner(app: &AppHandle) -> Result<(), RunaError> {
     let current_version = app.package_info().version.to_string();
 
     if !is_auto_install_supported() {
+        #[cfg(target_os = "linux")]
+        let detected_kind = detect_linux_package_kind();
+        #[cfg(not(target_os = "linux"))]
+        let detected_kind = LinuxPackageKind::Generic;
+
         let (target_ver, release_url, hint) = match hub.current_status() {
             UpdateStatus::Available {
                 version,
@@ -370,17 +507,16 @@ pub async fn install_update_inner(app: &AppHandle) -> Result<(), RunaError> {
             } => (
                 version.clone(),
                 release_url,
-                manual_install_hint.unwrap_or_else(|| {
-                    linux_manual_install_hint_for(LinuxPackageKind::Generic, &version)
-                }),
+                manual_install_hint
+                    .unwrap_or_else(|| linux_manual_install_hint_for(detected_kind, &version)),
             ),
             _ => (
                 current_version.clone(),
                 RELEASE_PAGE_URL.into(),
-                linux_manual_install_hint_for(LinuxPackageKind::Generic, &current_version),
+                linux_manual_install_hint_for(detected_kind, &current_version),
             ),
         };
-        warn!(version = %target_ver, "auto-installation refusée hors AppImage sur Linux");
+        warn!(version = %target_ver, "auto-installation refusée (pkexec/AppImage indisponible)");
         hub.set_status(UpdateStatus::Error {
             message: hint.clone(),
             release_url,
@@ -395,7 +531,7 @@ pub async fn install_update_inner(app: &AppHandle) -> Result<(), RunaError> {
         warn!(?err, "annulation inférence avant MAJ échouée");
     }
 
-    let updater = app.updater().map_err(|e| {
+    let updater = build_updater(app).map_err(|e| {
         let msg = format!("plugin updater indisponible : {e}");
         hub.set_status(UpdateStatus::Error {
             message: msg.clone(),
@@ -451,44 +587,69 @@ pub async fn install_update_inner(app: &AppHandle) -> Result<(), RunaError> {
     let hub_finish = hub.clone();
     let version_finish = version.clone();
 
-    let res = update
-        .download_and_install(
-            move |chunk_len, content_len| {
-                let total_got =
-                    downloaded.fetch_add(chunk_len as u64, Ordering::Relaxed) + chunk_len as u64;
-                let should_emit = {
-                    let mut last = last_emit.write();
-                    if last.elapsed() >= Duration::from_millis(PROGRESS_THROTTLE_MS)
-                        || content_len.is_some_and(|t| total_got >= t)
-                    {
-                        *last = Instant::now();
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if should_emit {
-                    hub_chunk.set_status(UpdateStatus::Downloading {
-                        version: version_chunk.clone(),
-                        downloaded_bytes: total_got,
-                        total_bytes: content_len,
-                    });
+    let on_chunk = move |chunk_len: usize, content_len: Option<u64>| {
+        let total_got =
+            downloaded.fetch_add(chunk_len as u64, Ordering::Relaxed) + chunk_len as u64;
+        let should_emit = {
+            let mut last = last_emit.write();
+            if last.elapsed() >= Duration::from_millis(PROGRESS_THROTTLE_MS)
+                || content_len.is_some_and(|t| total_got >= t)
+            {
+                *last = Instant::now();
+                true
+            } else {
+                false
+            }
+        };
+        if should_emit {
+            hub_chunk.set_status(UpdateStatus::Downloading {
+                version: version_chunk.clone(),
+                downloaded_bytes: total_got,
+                total_bytes: content_len,
+            });
+        }
+    };
+    let on_finish = move || {
+        info!("téléchargement MAJ terminé — installation");
+        hub_finish.set_status(UpdateStatus::Installing {
+            version: version_finish.clone(),
+        });
+    };
+
+    #[cfg(target_os = "linux")]
+    let res: Result<(), String> = match detect_linux_install_strategy() {
+        LinuxInstallStrategy::PkexecPackage(kind) => {
+            match update.download(on_chunk, on_finish).await {
+                Ok(bytes) => {
+                    let version_for_pkg = version.clone();
+                    tokio::task::spawn_blocking(move || {
+                        install_linux_package_via_pkexec(kind, &version_for_pkg, &bytes)
+                    })
+                    .await
+                    .map_err(|e| format!("tâche installation interrompue : {e}"))
+                    .and_then(|r| r)
                 }
-            },
-            move || {
-                info!("téléchargement MAJ terminé — installation");
-                hub_finish.set_status(UpdateStatus::Installing {
-                    version: version_finish.clone(),
-                });
-            },
-        )
-        .await;
+                Err(err) => Err(err.to_string()),
+            }
+        }
+        _ => update
+            .download_and_install(on_chunk, on_finish)
+            .await
+            .map_err(|e| e.to_string()),
+    };
+
+    #[cfg(not(target_os = "linux"))]
+    let res: Result<(), String> = update
+        .download_and_install(on_chunk, on_finish)
+        .await
+        .map_err(|e| e.to_string());
 
     if let Err(err) = res {
         let msg = format!("installation échouée : {err}");
+        let release_url = release_url_for_version(&version);
         hub.set_status(UpdateStatus::Error {
             message: msg.clone(),
-            release_url: RELEASE_PAGE_URL.into(),
+            release_url,
         });
         return Err(RunaError::Internal { message: msg });
     }
@@ -606,6 +767,20 @@ mod tests {
         let deb_hint = linux_manual_install_hint_for(LinuxPackageKind::Deb, "1.0.6");
         assert!(deb_hint.contains("apt install"));
         assert!(deb_hint.contains(".deb"));
+
+        assert_eq!(
+            linux_updater_target_for("x86_64", LinuxPackageKind::Rpm).as_deref(),
+            Some("linux-x86_64-rpm")
+        );
+        assert_eq!(
+            linux_updater_target_for("x86_64", LinuxPackageKind::Deb).as_deref(),
+            Some("linux-x86_64-deb")
+        );
+        assert_eq!(
+            linux_updater_target_for("x86_64", LinuxPackageKind::Generic),
+            None
+        );
+        assert_eq!(sanitize_version_for_filename("v1.0.8;rm -rf /"), "1.0.8rm-rf");
     }
 
     #[test]

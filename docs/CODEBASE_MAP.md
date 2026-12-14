@@ -40,4 +40,4 @@
 - `apps/desktop/src/lib/bindings.ts` (565 lignes)
 - `apps/desktop/src-tauri/src/commands.rs` (547 lignes)
 - `apps/desktop/src-tauri/src/lib.rs` (496 lignes)
-- `apps/desktop/src-tauri/src/updater.rs` (663 lignes)
+- `apps/desktop/src-tauri/src/updater.rs` (838 lignes)

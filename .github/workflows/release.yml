@@ -162,7 +162,7 @@ jobs:
 
             Installeurs Windows (NSIS) et Linux (`.deb`, `.rpm` Fedora, AppImage).
             Le modèle GGUF n’est **pas** inclus — téléchargement explicite dans l’app.
-            Mises à jour automatiques signées (minisign) via `latest.json` (Windows NSIS et Linux AppImage ; sur `.rpm`/`.deb`, mise à jour via le gestionnaire de paquets).
+            Mises à jour automatiques signées (minisign) via `latest.json` (Windows NSIS, Linux AppImage et Linux `.rpm`/`.deb` via Polkit `pkexec`).
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

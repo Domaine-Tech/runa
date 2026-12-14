@@ -5,6 +5,14 @@ Les versions suivent [ROADMAP.md](./ROADMAP.md).
 
 ## [Unreleased]
 
+## [1.0.8] — 2026-12-14
+
+### Added
+- Mise à jour autonome en 1 clic sur Linux `.rpm` (Fedora) et `.deb` (Debian/Ubuntu) dans `apps/desktop/src-tauri/src/updater.rs` : téléchargement ciblé (`linux-<arch>-rpm` / `linux-<arch>-deb`), vérification cryptographique minisign par `tauri-plugin-updater`, installation graphique via Polkit (`pkexec dnf upgrade -y` / `pkexec apt-get install -y`, zéro commande terminal), nettoyage automatique du fichier temporaire et redémarrage propre
+
+### Fixed
+- Correction du repli `install_update_inner` qui utilisait `LinuxPackageKind::Generic` et `current_version` au lieu de détecter `RPM`/`DEB`
+
 ## [1.0.7] — 2026-12-14
 
 ### Added
