@@ -357,6 +357,34 @@ export type InferenceMetrics = { duration_ms: number; ttft_ms: number; tokens_ge
  */
 export type Language = "auto" | "fr" | "en" | "es" | "de" | "it" | "pt" | "ja"
 /**
+ * Diagnostic et réglages Linux Wayland/X11 exposés dans Paramètres > Système.
+ */
+export type LinuxTriggerInfo = { 
+/**
+ * Type de session détectée (`"wayland"`, `"x11"`, `"unknown"`).
+ */
+session_type: string; 
+/**
+ * `true` si le compositeur expose `ext-data-control` ou `wlr-data-control`.
+ */
+has_data_control: boolean; 
+/**
+ * `true` si l'option `linux_evdev_opt_in` est activée.
+ */
+evdev_opt_in: boolean; 
+/**
+ * `true` si au moins un `/dev/input/event*` est lisible (permissions groupe `input` OK).
+ */
+evdev_accessible: boolean; 
+/**
+ * Raccourci portail XDG GlobalShortcuts configuré (ex. `"CTRL+SHIFT+SPACE"`).
+ */
+portal_shortcut: string; 
+/**
+ * Commande prête à copier si le groupe `input` manque.
+ */
+input_group_command: string | null }
+/**
  * Progression du téléchargement explicite du modèle GGUF.
  */
 export type ModelDownloadEvent = { type: "started"; total_bytes: number | null; profile_id?: ModelProfileId | null } | { type: "progress"; downloaded_bytes: number; total_bytes: number | null; profile_id?: ModelProfileId | null } | { type: "done"; path: string; profile_id?: ModelProfileId | null } | { type: "error"; error: RunaError; profile_id?: ModelProfileId | null }
@@ -438,13 +466,13 @@ caret: ScreenPoint | null;
  */
 is_preview?: boolean }
 /**
- * Diagnostic et réglages Linux Wayland/X11 exposés dans Paramètres > Système.
- */
-export type LinuxTriggerInfo = { session_type: string; has_data_control: boolean; evdev_opt_in: boolean; evdev_accessible: boolean; portal_shortcut: string; input_group_command: string | null }
-/**
  * État courant du déclencheur OS exposé à l'UI.
  */
-export type TriggerRuntimeInfo = { os: string; backend_label: string; active: boolean; sequence_window_ms: number; detail: string | null; linux_info?: LinuxTriggerInfo | null }
+export type TriggerRuntimeInfo = { os: string; backend_label: string; active: boolean; sequence_window_ms: number; detail: string | null; 
+/**
+ * Diagnostic spécifique Linux (`None` hors Linux).
+ */
+linux_info?: LinuxTriggerInfo | null }
 /**
  * `#[serde(default)]` au niveau struct : configs TOML sans les clés thème
  * restent valides (remplies via `Default`) ; specta exporte des champs requis.

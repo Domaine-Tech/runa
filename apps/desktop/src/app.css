@@ -24,3 +24,9 @@ body,
     sans-serif
   );
 }
+
+html.platform-linux,
+html.platform-linux body,
+html.platform-linux #app {
+  background: transparent;
+}

@@ -38,6 +38,10 @@
   let downloadBusy = $state(false);
   let downloadLabel = $state<string | null>(null);
   let downloadPct = $state<number | null>(null);
+  const isLinux = typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent);
+  let isMaximized = $state(false);
+
+  let useGnomeRoundedCorners = $derived(isLinux && !isMaximized);
 
   let updateAvailableVersion = $derived(
     store.updateStatus.status === "available" ? store.updateStatus.version : null,
@@ -289,9 +293,28 @@
     let unlistenInline: (() => void) | undefined;
     let unlistenFocus: (() => void) | undefined;
     let unlistenUpdate: (() => void) | undefined;
+    let unlistenResized: (() => void) | undefined;
     const win = getCurrentWindow();
     const label = win.label;
     store.windowMode = label === "main" ? "main" : "popup";
+
+    if (isLinux && store.windowMode === "main") {
+      void (async () => {
+        try {
+          isMaximized = await win.isMaximized();
+          unlistenResized = await win.onResized(() => {
+            void win
+              .isMaximized()
+              .then((maximized) => {
+                isMaximized = maximized;
+              })
+              .catch(() => {});
+          });
+        } catch {
+          // best-effort
+        }
+      })();
+    }
 
     void (async () => {
       try {
@@ -467,6 +490,7 @@
       unlistenInline?.();
       unlistenFocus?.();
       unlistenUpdate?.();
+      unlistenResized?.();
     };
   });
 
@@ -624,7 +648,9 @@
 <svelte:window onkeydown={onKeydown} />
 
 <main
-  class="relative flex h-full w-full flex-col bg-runa-bg text-runa-text"
+  class={`relative flex h-full w-full flex-col bg-runa-bg text-runa-text ${
+    useGnomeRoundedCorners ? "overflow-hidden rounded-xl border border-runa-border/80" : ""
+  }`}
   class:main-window={store.windowMode === "main"}
 >
   <AppHeader

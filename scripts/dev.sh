@@ -42,6 +42,24 @@ for arg in "$@"; do
   esac
 done
 
+ensure_libclang() {
+  if [[ -n "${LIBCLANG_PATH:-}" ]]; then
+    return 0
+  fi
+  local found=""
+  found="$(find /usr/lib64 /usr/lib /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu \
+    -maxdepth 3 -name 'libclang*.so*' 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$found" ]]; then
+    export LIBCLANG_PATH="$(dirname "$found")"
+    return 0
+  fi
+  err "libclang introuvable (requis par bindgen / llama-cpp-2)."
+  err "  Fedora        : sudo dnf install clang-libs clang-devel cmake gcc-c++"
+  err "  Debian/Ubuntu : sudo apt install libclang-dev cmake g++"
+  err "  Ou lancer sans IA locale : ./scripts/dev.sh --no-llama"
+  exit 1
+}
+
 ensure_deps() {
   if [[ ! -d "$DESKTOP/node_modules" ]]; then
     log "npm install (apps/desktop)…"
@@ -50,6 +68,9 @@ ensure_deps() {
   if ! command -v cargo >/dev/null 2>&1; then
     err "cargo introuvable — installez Rust (https://rustup.rs)"
     exit 1
+  fi
+  if [[ "$NO_LLAMA" -eq 0 && "$MODE" != "frontend" ]]; then
+    ensure_libclang
   fi
 }
 

@@ -5,6 +5,14 @@ Les versions suivent [ROADMAP.md](./ROADMAP.md).
 
 ## [Unreleased]
 
+## [1.0.7] — 2026-12-14
+
+### Added
+- Coins arrondis style GNOME / libadwaita (`12px` + bordure fine) sur les fenêtres `main` et `popup` sous Linux via `tauri.linux.conf.json` (`transparent: true` spécifique Linux), avec aplatissement automatique lorsque la fenêtre principale est maximisée
+
+### Fixed
+- Vérification préalable de `libclang` dans `scripts/dev.sh` avec auto-détection de `LIBCLANG_PATH` et message de diagnostic clair (Fedora/Debian ou `--no-llama`) avant lancement de `bindgen`
+
 ## [1.0.6] — 2026-12-14
 
 ### Added
@@ -17,6 +25,7 @@ Les versions suivent [ROADMAP.md](./ROADMAP.md).
 
 ### Fixed
 - Conservation et fermeture propre de la `Session` XDG `GlobalShortcuts` dans `crates/platform-engine/src/linux/portal.rs` avec vérification timeout de `bind_shortcuts().response()` (`BL-021`)
+
 
 ## [1.0.5] — 2026-12-08
 
